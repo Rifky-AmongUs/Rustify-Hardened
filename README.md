@@ -27,7 +27,7 @@ Rustify Hardened wraps the **official Spotify Web Player** (`open.spotify.com`) 
 
 It is a fork of [Rustify](https://github.com/new-Sinote/Rustify) by new-Sinote, kept lightweight while removing the parts a security-conscious user should not have to trust. A wrapper around a login page can, in principle, see everything you type, so this fork is built to be verifiable: no remote debugging code, a locked extension payload, navigation restricted to Spotify domains, and CI-built releases with checksums and attestation.
 
-**Good for:** listening on Windows without the desktop app's memory footprint, keeping Spotify in the system tray, and knowing exactly what the binary on your machine is.
+**Good for:** listening on Windows without ads and without the desktop app's memory footprint, keeping Spotify in the system tray, and knowing exactly what the binary on your machine is.
 
 ## Highlights
 
@@ -37,7 +37,7 @@ It is a fork of [Rustify](https://github.com/new-Sinote/Rustify) by new-Sinote, 
 - 🔒 **Locked extension.** Only the bundled uBlock Origin Lite payload next to the exe can load, and only if its version matches the pinned release exactly. No flag or environment override.
 - 🧭 **Restricted navigation.** The shell only navigates to Spotify domains. External links open in your browser only for `spotify.com` and its subdomains; popups, downloads, and permission requests are denied.
 - 🚫 **No telemetry.** No analytics, no proxying, no credential extraction, no update checks, no network client in the app code. Your session lives in a local WebView2 profile under `%LOCALAPPDATA%\Rustify`, like a browser profile.
-- 🎧 **Content filtering built in.** uBlock Origin Lite with its default rulesets, loaded automatically, nothing extra to install. Premium upsell popups are auto-dismissed and upgrade banners hidden.
+- 🚫 **No ads.** uBlock Origin Lite is built in and loaded automatically, nothing extra to install, so audio ads and ad banners are filtered out on a Free account, the same way they are in a browser with an ad blocker. Premium upsell popups are auto-dismissed and upgrade banners hidden too. Honest limit: an audio ad slot can still pass as a few seconds of silence while its audio is blocked, see [Content filtering limitations](#content-filtering-limitations).
 - 🖥️ **Native Windows feel.** Custom title bar, resize edges, DWM shadow, and a window that remembers its size and position.
 - 📌 **System tray.** Close hides to tray and keeps playing; show, hide, reload, and quit from the tray menu. Single instance, so it never opens twice.
 - 🎛️ **Media keys and SMTC.** Windows media-session integration, so the keyboard media keys and the Windows volume overlay control playback.
