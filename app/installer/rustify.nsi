@@ -11,7 +11,7 @@ SetCompressorDictSize 64
 !include "FileFunc.nsh"
 
 !define APP_NAME "Rustify Hardened"
-!define APP_VERSION "0.3.1"
+!define APP_VERSION "0.3.2"
 !define APP_PUBLISHER "Rifky-AmongUs and Rustify contributors"
 !define APP_EXE "rustify.exe"
 !define APP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustify"
@@ -19,17 +19,17 @@ SetCompressorDictSize 64
 
 Name "${APP_NAME} ${APP_VERSION}"
 BrandingText "${APP_NAME}"
-OutFile "..\dist\${APP_NAME}-${APP_VERSION}-x64-setup.exe"
+OutFile "..\dist\Rustify-Hardened-${APP_VERSION}-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 InstallDirRegKey HKCU "Software\${APP_NAME}" "InstallDir"
 RequestExecutionLevel user
 
-VIProductVersion "0.3.1.0"
+VIProductVersion "0.3.2.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APP_NAME} installer"
-VIAddVersionKey "FileVersion" "0.3.1.0"
+VIAddVersionKey "FileVersion" "0.3.2.0"
 VIAddVersionKey "LegalCopyright" "MIT (Rustify); GPL-3.0 (uBlock Origin Lite)"
 
 !define MUI_ICON "..\assets\rustify.ico"

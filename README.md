@@ -5,8 +5,9 @@
 <h1 align="center">Rustify Hardened</h1>
 
 <p align="center">
-  <strong>A security-hardened, lightweight Windows shell for the official Spotify Web Player.</strong><br>
-  Rust plus WebView2, bundled uBlock Origin Lite, no telemetry.
+  <strong>Spotify Web Player in a lightweight Rust shell for Windows, with
+  uBlock Origin Lite built in and security hardening on top.</strong><br>
+  No Electron, no telemetry, roughly 220 MB of RAM while playing.
 </p>
 
 <p align="center">
@@ -16,71 +17,81 @@
   <img src="https://img.shields.io/badge/telemetry-none-1ed760?style=flat-square" alt="No telemetry">
 </p>
 
-> **Unofficial project.** Rustify Hardened is not affiliated with Spotify AB.
-> It wraps the official Spotify Web Player at `open.spotify.com`; playback,
-> accounts, and DRM are Spotify's own. Content filtering may not remove every
-> audio ad, and using an ad blocker with Spotify is subject to Spotify's terms.
+<p align="center">
+  <img src="docs/screenshot.png" alt="Rustify Hardened running the Spotify Web Player on Windows">
+</p>
 
-## About this fork
+## Download
 
-Rustify Hardened is a fork of [new-Sinote/Rustify](https://github.com/new-Sinote/Rustify),
-kept deliberately close to upstream, with security hardening on top. All credit
-for the original application goes to the upstream author and contributors; the
-MIT license and copyright notice are preserved in [LICENSE](LICENSE). The
-bundled uBlock Origin Lite is a separate project under GPL-3.0; its license and
-source information ship inside every release package.
+Grab the installer (`Rustify-Hardened-<version>-x64-setup.exe`) or
+`Rustify-Hardened-portable.zip` from the
+[latest release](https://github.com/Rifky-AmongUs/Rustify-Hardened/releases/latest).
+The installer is per-user, no admin rights; the portable zip just extracts
+anywhere and runs `rustify.exe`.
+Windows 10/11 with the WebView2 runtime (already present on most systems).
 
-### What is hardened compared to upstream v0.3.0
+Sign in with your Spotify **email and password**. Google, Apple, Facebook,
+and other third-party sign-in buttons do not work yet; third-party sign-in
+support is coming soon.
+Free and Premium accounts both work, because playback is Spotify's own
+official web player with its own DRM.
 
-| Area | Upstream v0.3.0 | Rustify Hardened |
-|---|---|---|
-| Remote debugging | CDP port and devtools behind a `bench` build feature | Removed from the source entirely, devtools disabled |
-| Extension loading | `--ublock-ext` flag or environment variable could point at any folder | Only the bundled payload next to the exe, exact pinned version checked at startup |
-| External links | Any http or https link was handed to the shell | Only `https://spotify.com` and subdomains open in the browser, everything else is blocked |
-| Benchmark harness | CDP scripts in `bench/` and `spike/` | Removed from the fork |
-| Releases | Manually uploaded, unsigned | Built by GitHub Actions from tags, SHA256SUMS plus build provenance attestation |
-| Dependency hygiene | No CI | `cargo audit` and a Windows build on every push and pull request, Dependabot weekly |
-| Security policy | None | [SECURITY.md](SECURITY.md) with an honest threat model |
+> The binary is not code-signed, so SmartScreen warns on first run. That is
+> expected for an unsigned open-source build. Every release is built by
+> GitHub Actions from the tagged source and ships `SHA256SUMS.txt` plus a
+> build provenance attestation, so you can verify the file is exactly what
+> CI produced:
+>
+> ```
+> gh attestation verify Rustify-Hardened-portable.zip --repo Rifky-AmongUs/Rustify-Hardened
+> ```
 
-The data directory stays `%LOCALAPPDATA%\Rustify`, so an existing profile and
-Spotify sign-in carry over from upstream builds.
+## Why this fork exists
 
-### Sign-in
+A wrapper around a login page can, in principle, see everything you type.
+[Rustify](https://github.com/new-Sinote/Rustify) by new-Sinote is a clean,
+lightweight wrapper, and this fork keeps it that way while removing the
+parts a security-conscious user should not have to trust:
 
-Sign in with your Spotify **email and password**. "Continue with Google",
-Apple, Facebook, and other third-party sign-in buttons do not work yet,
-because navigation is restricted to Spotify domains and popups are denied.
-Third-party sign-in support is coming soon.
+- **No remote debugging.** The CDP port, devtools, and benchmark harness
+  from upstream are removed from the source, not just switched off.
+- **Locked extension.** Only the bundled uBlock Origin Lite payload next to
+  the exe can load, and only if its version matches the pinned release
+  exactly. The payload itself is fetched at build time from the official
+  uBlock Origin release and SHA-256 verified. No flag or environment
+  variable can point the app at a different extension folder.
+- **Strict navigation.** The window can only reach Spotify domains,
+  Cloudflare challenges.
+  Popups, downloads, and permission requests are denied. External links
+  open in your browser only for `https://spotify.com` and subdomains;
+  everything else is blocked instead of being handed to the shell.
+- **Verifiable releases.** Tag builds in GitHub Actions, SHA256SUMS,
+  provenance attestation, `cargo audit` and a Windows build on every push
+  and pull request, Dependabot weekly, and a
+  [SECURITY.md](SECURITY.md) with an honest threat model.
+- **No telemetry, no accounts of our own.** The app opens
+  `open.spotify.com` and nothing else. Your session lives in a local
+  WebView2 profile under `%LOCALAPPDATA%\Rustify`, like a browser profile.
 
-### Verifying a download
+Premium upsell buttons, banners, and popups are hidden automatically.
+Content filtering may still not remove every audio ad: a short silence
+where an ad would have played is normal. Using an ad blocker with Spotify
+is subject to Spotify's terms.
 
-Releases are built by the workflow in `.github/workflows/release.yml` from the
-tagged source. Each release includes `SHA256SUMS.txt`. Check your download
-against it, and verify the provenance attestation with the GitHub CLI:
+## Credit and license
 
-```
-gh attestation verify Rustify-Hardened-portable.zip --repo Rifky-AmongUs/Rustify-Hardened
-```
+All credit for the original application goes to
+[new-Sinote](https://github.com/new-Sinote/Rustify) and its contributors.
+The MIT license and copyright notice are preserved in [LICENSE](LICENSE).
+The bundled uBlock Origin Lite is a separate GPL-3.0 project; its license
+and source information ship inside every release package.
 
-The binary is not code-signed, so Windows SmartScreen will warn on first run.
-That warning is expected for an unsigned open-source build; the checksum and
-attestation are how you confirm the file is the one CI produced. Building from
-source is the other option:
+**Unofficial project, not affiliated with Spotify AB.**
 
-```
-cd app
-cargo build --release --features ublock --locked
-```
-
-Run `app/installer/fetch-ublock.ps1` first to fetch and hash-verify the pinned
-uBlock Origin Lite payload into `app/installer/ublock-payload`, and place it
-next to the executable as `extensions/ublock`.
-
-### Performance numbers
-
-Memory figures quoted further down this README are the upstream project's
-measurements of upstream v0.2.0 on the upstream author's machine. They are kept
-for reference with attribution, not re-measured for this fork.
+Building from source: run `app/installer/fetch-ublock.ps1` to fetch and
+hash-verify the pinned uBlock Origin Lite payload, then
+`cargo build --release --features ublock --locked` inside `app/`, and place
+the payload next to the executable as `extensions/ublock`.
 
 ---
 

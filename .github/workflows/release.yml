@@ -19,10 +19,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Cache cargo-audit binary
+        id: cargo-audit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit.exe
+          key: cargo-audit-0.23.0-${{ runner.os }}
       - name: Audit dependencies
         shell: pwsh
         run: |
-          cargo install cargo-audit --locked --version 0.23.0
+          if (-not (Test-Path "$env:USERPROFILE\.cargo\bin\cargo-audit.exe")) {
+            cargo install cargo-audit --locked --version 0.23.0
+          }
           cargo audit --file app/Cargo.lock
 
       - name: Fetch pinned uBlock Origin Lite payload
@@ -46,12 +54,16 @@ jobs:
           Copy-Item "app/installer/ublock-payload/LICENSE.txt" "$stage/UBOL_LICENSE.txt"
           Copy-Item "app/installer/ublock-payload/SOURCE.txt" "$stage/UBOL_SOURCE.txt"
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/Rustify-Hardened-portable.zip" -Force
-          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
-          if ($makensis) {
-            ./app/installer/build.ps1
-          } else {
-            "NSIS not found on this runner; publishing the portable zip only."
-          }
+          # NSIS is not on the runner image, and SourceForge mirrors do
+          # not serve byte-identical zips, so a pinned zip hash breaks.
+          # Chocolatey's nsis package is version-pinned here and itself
+          # checksum-verifies the official installer it downloads.
+          choco install nsis --version=3.13.0 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed" }
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { throw "makensis not found at $makensis" }
+          ./app/installer/build.ps1 -SkipBuild -SkipUblockFetch -Makensis $makensis
+          Copy-Item "app/dist/*setup.exe" "dist/"
           $lines = Get-ChildItem "dist" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
           }
