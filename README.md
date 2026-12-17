@@ -17,11 +17,17 @@
   <img src="https://img.shields.io/badge/telemetry-none-1ed760?style=flat-square" alt="No telemetry">
 </p>
 
+<p align="center">
+  <img src="docs/screenshot.png" alt="Rustify Hardened running the Spotify Web Player on Windows">
+</p>
+
 ## Download
 
-Grab `Rustify-Hardened-portable.zip` from the
-[latest release](https://github.com/Rifky-AmongUs/Rustify-Hardened/releases/latest),
-extract it anywhere, and run `rustify.exe`. No installer, no admin rights.
+Grab the installer (`Rustify-Hardened-<version>-x64-setup.exe`) or
+`Rustify-Hardened-portable.zip` from the
+[latest release](https://github.com/Rifky-AmongUs/Rustify-Hardened/releases/latest).
+The installer is per-user, no admin rights; the portable zip just extracts
+anywhere and runs `rustify.exe`.
 Windows 10/11 with the WebView2 runtime (already present on most systems).
 
 Sign in with your Spotify **email and password**. Google, Apple, Facebook,
