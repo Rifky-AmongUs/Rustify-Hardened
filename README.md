@@ -32,7 +32,7 @@ It is a fork of [Rustify](https://github.com/new-Sinote/Rustify) by new-Sinote, 
 ## Highlights
 
 - 🎵 **Real Spotify.** The official `open.spotify.com` web player, your account, your playlists, Spotify's own playback and Widevine DRM. Free and Premium both work, and listening counts toward things like Spotify Wrapped.
-- 🪶 **Lightweight.** No Electron, no bundled Chromium, no browser chrome around the player. Roughly **220 MB of RAM** while playing, measured on the maintainer's PC, against 730+ MB for Spotify in a browser tab.
+- 🪶 **Lightweight.** No Electron, no bundled Chromium, no browser chrome around the player. Roughly **300 MB of RAM** while playing with the window open, measured on the maintainer's PC, against 730+ MB for Spotify in a browser tab.
 - 🛡️ **No remote debugging.** The CDP port, devtools, and benchmark harness from upstream are removed from the source, not just switched off.
 - 🔒 **Locked extension.** Only the bundled uBlock Origin Lite payload next to the exe can load, and only if its version matches the pinned release exactly. No flag or environment override.
 - 🧭 **Restricted navigation.** The shell only navigates to Spotify domains. External links open in your browser only for `spotify.com` and its subdomains; popups, downloads, and permission requests are denied.
@@ -101,7 +101,7 @@ Upstream measured Rustify v0.2.0 (before uBlock Origin Lite was added) on a Wind
 | Playing peak | **263.3 MB** | 773.4 MB | 732.7 MB |
 | Playing average | **226.9 MB** | — | — |
 
-This fork measured about **222 MB** total while playing with uBlock Origin Lite active. Methodology and caveats for the upstream numbers: [v0.2.0 Certification Report](docs/CERTIFICATION_0.2.0.md) and [Performance Research](docs/PERFORMANCE_RESEARCH.md), kept from upstream with attribution.
+Measured on the maintainer's PC with v0.3.2, private working set across the whole process tree: about **295 MB** average while playing with the window open and a Canvas animation running, uBlock Origin Lite active. Hidden in the tray it stays in the same range until Windows trims the working set, after which Task Manager can show far less; that trim is Windows reclaiming pages, not the app freeing its heap, so treat any single tray reading with suspicion. Methodology and caveats for the upstream numbers: [v0.2.0 Certification Report](docs/CERTIFICATION_0.2.0.md) and [Performance Research](docs/PERFORMANCE_RESEARCH.md), kept from upstream with attribution.
 
 ## Content filtering limitations
 
