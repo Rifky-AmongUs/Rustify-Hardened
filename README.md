@@ -1,32 +1,83 @@
- <p align="center">
-  <img src="app/assets/icon-256.png" width="100" alt="Rustify logo">
+<p align="center">
+  <img src="app/assets/icon-256.png" width="100" alt="Rustify Hardened logo">
 </p>
 
-<h1 align="center">Rustify</h1>
+<h1 align="center">Rustify Hardened</h1>
 
 <p align="center">
-  <strong>Your music. Your desktop. Less overhead.</strong><br>
-  A lightweight, native Windows desktop client for the official Spotify Web Player, built with Rust and WebView2.
+  <strong>A security-hardened, lightweight Windows shell for the official Spotify Web Player.</strong><br>
+  Rust plus WebView2, bundled uBlock Origin Lite, no telemetry.
 </p>
 
 <p align="center">
-  <a href="https://github.com/new-Sinote/Rustify/releases/latest"><img src="https://img.shields.io/github/v/release/new-Sinote/Rustify?style=flat-square&label=release&color=1ed760" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/language-Rust-orange?style=flat-square" alt="Rust">
   <img src="https://img.shields.io/badge/telemetry-none-1ed760?style=flat-square" alt="No telemetry">
 </p>
 
-<p align="center">
-  <a href="https://github.com/new-Sinote/Rustify/releases/latest"><img src="https://img.shields.io/badge/Download_Rustify-v0.3.0-1ed760?style=for-the-badge&logo=windows&logoColor=white" alt="Download Rustify"></a>
-  <a href="https://www.scanrepo.dev/scan/github/new-Sinote/Rustify"><img src="https://img.shields.io/badge/Scan_with-ScanRepo-181717?style=for-the-badge&logo=github&logoColor=white" alt="Scan Rustify with ScanRepo"></a>
-</p>
+> **Unofficial project.** Rustify Hardened is not affiliated with Spotify AB.
+> It wraps the official Spotify Web Player at `open.spotify.com`; playback,
+> accounts, and DRM are Spotify's own. Content filtering may not remove every
+> audio ad, and using an ad blocker with Spotify is subject to Spotify's terms.
 
-<p align="center">
-  <sub>Free to use · Open source · No telemetry · Windows 10/11 x64</sub>
-</p>
+## About this fork
+
+Rustify Hardened is a fork of [new-Sinote/Rustify](https://github.com/new-Sinote/Rustify),
+kept deliberately close to upstream, with security hardening on top. All credit
+for the original application goes to the upstream author and contributors; the
+MIT license and copyright notice are preserved in [LICENSE](LICENSE). The
+bundled uBlock Origin Lite is a separate project under GPL-3.0; its license and
+source information ship inside every release package.
+
+### What is hardened compared to upstream v0.3.0
+
+| Area | Upstream v0.3.0 | Rustify Hardened |
+|---|---|---|
+| Remote debugging | CDP port and devtools behind a `bench` build feature | Removed from the source entirely, devtools disabled |
+| Extension loading | `--ublock-ext` flag or environment variable could point at any folder | Only the bundled payload next to the exe, exact pinned version checked at startup |
+| External links | Any http or https link was handed to the shell | Only `https://spotify.com` and subdomains open in the browser, everything else is blocked |
+| Benchmark harness | CDP scripts in `bench/` and `spike/` | Removed from the fork |
+| Releases | Manually uploaded, unsigned | Built by GitHub Actions from tags, SHA256SUMS plus build provenance attestation |
+| Dependency hygiene | No CI | `cargo audit` and a Windows build on every push and pull request, Dependabot weekly |
+| Security policy | None | [SECURITY.md](SECURITY.md) with an honest threat model |
+
+The data directory stays `%LOCALAPPDATA%\Rustify`, so an existing profile and
+Spotify sign-in carry over from upstream builds.
+
+### Verifying a download
+
+Releases are built by the workflow in `.github/workflows/release.yml` from the
+tagged source. Each release includes `SHA256SUMS.txt`. Check your download
+against it, and verify the provenance attestation with the GitHub CLI:
+
+```
+gh attestation verify Rustify-Hardened-portable.zip --repo Rifky-AmongUs/Rustify-Hardened
+```
+
+The binary is not code-signed, so Windows SmartScreen will warn on first run.
+That warning is expected for an unsigned open-source build; the checksum and
+attestation are how you confirm the file is the one CI produced. Building from
+source is the other option:
+
+```
+cd app
+cargo build --release --features ublock --locked
+```
+
+Run `app/installer/fetch-ublock.ps1` first to fetch and hash-verify the pinned
+uBlock Origin Lite payload into `app/installer/ublock-payload`, and place it
+next to the executable as `extensions/ublock`.
+
+### Performance numbers
+
+Memory figures quoted further down this README are the upstream project's
+measurements of upstream v0.2.0 on the upstream author's machine. They are kept
+for reference with attribution, not re-measured for this fork.
 
 ---
+
+The sections below are the upstream README, lightly adjusted for this fork.
 
 ## What is Rustify?
 
@@ -34,7 +85,7 @@ Rustify is an independent, lightweight Windows desktop application that wraps th
 
 It combines the familiarity of Spotify with native Windows integration and a memory-conscious WebView2 lifecycle.
 
-And starting with **v0.3.0, Rustify includes uBlock Origin Lite**, bringing built-in content filtering directly into the application.
+And starting with upstream **v0.3.0, Rustify includes uBlock Origin Lite**, bringing built-in content filtering directly into the application.
 
 No Electron. No unnecessary browser interface. No telemetry. Just your music in a lightweight desktop environment.
 
@@ -134,7 +185,7 @@ For the full methodology, test results, and limitations, see:
 
 ### Getting started
 
-1. Download the latest installer from [GitHub Releases](https://github.com/new-Sinote/Rustify/releases/latest).
+1. Download the latest installer from [GitHub Releases](https://github.com/Rifky-AmongUs/Rustify-Hardened/releases/latest).
 2. Run `Rustify-0.3.0-x64-setup.exe`.
 3. Complete the installation. Administrator privileges are not required.
 4. Launch Rustify.
@@ -259,13 +310,7 @@ cargo build --release
 cargo build --release --features ublock
 ```
 
-The extension payload is loaded from `extensions\ublock` alongside the executable, or from a directory specified using `--ublock-ext` or `RUSTIFY_UBLOCK_EXT`.
-
-### Build the benchmark configuration
-
-```powershell
-cargo build --release --features bench
-```
+The extension payload is loaded only from `extensions\ublock` alongside the executable, and only when its manifest version matches the pinned version exactly. There is no flag or environment override in this fork.
 
 ### Build the installer
 
@@ -280,24 +325,16 @@ For additional development information, see [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Repository structure
 
 ```text
-Rustify/
+Rustify-Hardened/
 ├── app/
 │   ├── src/
 │   │   └── main.rs
 │   ├── installer/
 │   └── assets/
-├── bench/
-│   ├── wryhost/
-│   ├── tauri-shell/
-│   ├── measure/
-│   └── results/
-├── docs/
-│   ├── CERTIFICATION_0.2.0.md
-│   ├── PERFORMANCE_RESEARCH.md
-│   ├── UBOL_INTEGRATION_RESEARCH.md
-│   └── releases/
-├── spike/
+├── docs/ (upstream research notes, kept with attribution)
+├── .github/workflows/ (CI and release builds)
 ├── LICENSE
+├── SECURITY.md
 ├── CONTRIBUTING.md
 └── README.md
 ```

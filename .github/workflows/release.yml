@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    name: Build and publish release (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit dependencies
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          working-directory: app
+
+      - name: Fetch pinned uBlock Origin Lite payload
+        shell: pwsh
+        run: ./app/installer/fetch-ublock.ps1
+
+      - name: Build release binary
+        shell: pwsh
+        working-directory: app
+        run: cargo build --release --features ublock --locked
+
+      - name: Package portable build and installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = "dist/Rustify-Hardened-portable"
+          New-Item -ItemType Directory -Force -Path "$stage/extensions/ublock" | Out-Null
+          Copy-Item "app/target/release/rustify.exe" "$stage/rustify.exe"
+          Copy-Item "app/installer/ublock-payload/*" "$stage/extensions/ublock" -Recurse -Force
+          Copy-Item "LICENSE" "$stage/LICENSE.txt"
+          Copy-Item "app/installer/ublock-payload/LICENSE.txt" "$stage/UBOL_LICENSE.txt"
+          Copy-Item "app/installer/ublock-payload/SOURCE.txt" "$stage/UBOL_SOURCE.txt"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/Rustify-Hardened-portable.zip" -Force
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
+          if ($makensis) {
+            ./app/installer/build.ps1
+          } else {
+            "NSIS not found on this runner; publishing the portable zip only."
+          }
+          $lines = Get-ChildItem "dist" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+          }
+          Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ASCII -Value $lines
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/Rustify-Hardened-portable.zip
+            dist/*setup.exe
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $assets = Get-ChildItem "dist" -File | ForEach-Object { $_.FullName }
+          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --generate-notes --verify-tag
