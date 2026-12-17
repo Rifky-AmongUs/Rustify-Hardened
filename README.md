@@ -45,6 +45,13 @@ source information ship inside every release package.
 The data directory stays `%LOCALAPPDATA%\Rustify`, so an existing profile and
 Spotify sign-in carry over from upstream builds.
 
+### Sign-in
+
+Sign in with your Spotify **email and password**. "Continue with Google",
+Apple, Facebook, and other third-party sign-in buttons do not work yet,
+because navigation is restricted to Spotify domains and popups are denied.
+Third-party sign-in support is coming soon.
+
 ### Verifying a download
 
 Releases are built by the workflow in `.github/workflows/release.yml` from the

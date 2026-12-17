@@ -25,10 +25,10 @@ jobs:
           persist-credentials: false
 
       - name: Audit dependencies
-        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          working-directory: app
+        shell: pwsh
+        run: |
+          cargo install cargo-audit --locked --version 0.23.0
+          cargo audit --file app/Cargo.lock
 
       - name: Fetch pinned uBlock Origin Lite payload
         shell: pwsh
