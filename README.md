@@ -98,10 +98,10 @@ Measured on the maintainer's PC with **Rustify Hardened v0.3.2**, private workin
 | Condition | RAM |
 |---|---:|
 | Playing, window open, Canvas animation running | **~295 MB** average, 314 MB peak |
-| Playing, hidden in the tray | **~300-350 MB**, until Windows trims the working set |
-| Playing, hidden in the tray after a Windows trim | **~70-190 MB** in Task Manager |
+| Playing, hidden in the tray, settled | **~90-135 MB** |
+| Playing, hidden in the tray, track change | **~280 MB** briefly, then settles again |
 
-Hiding in the tray does not by itself make the app lighter. The low tray readings are Windows reclaiming working-set pages, not the app freeing its heap, so treat any single tray number with suspicion. Track changes can also spike usage briefly, up to about 415 MB in our testing.
+Right after hiding, usage stays near the window-open figure for a while, then Windows trims the working set and it settles around 90-135 MB. That drop is Windows reclaiming pages, not the app freeing its heap. Track changes fault pages back in, briefly returning to roughly 280 MB, and spiking higher, up to about 415 MB in our testing.
 
 For comparison, upstream measured Spotify Desktop at **773.4 MB** and Spotify in Edge at **732.7 MB** playing peak on a Windows 11 x64 machine ([v0.2.0 Certification Report](docs/CERTIFICATION_0.2.0.md), [Performance Research](docs/PERFORMANCE_RESEARCH.md), kept from upstream with attribution). Different machine and method, so read it as an order of magnitude, not a lab result.
 
