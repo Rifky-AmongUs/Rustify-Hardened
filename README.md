@@ -31,14 +31,21 @@ It is a fork of [Rustify](https://github.com/new-Sinote/Rustify) by new-Sinote, 
 
 ## Highlights
 
-- 🪶 **Lightweight.** No Electron, no bundled Chromium. Roughly **220 MB of RAM** while playing, measured on the maintainer's PC.
+- 🎵 **Real Spotify.** The official `open.spotify.com` web player, your account, your playlists, Spotify's own playback and Widevine DRM. Free and Premium both work, and listening counts toward things like Spotify Wrapped.
+- 🪶 **Lightweight.** No Electron, no bundled Chromium, no browser chrome around the player. Roughly **220 MB of RAM** while playing, measured on the maintainer's PC, against 730+ MB for Spotify in a browser tab.
 - 🛡️ **No remote debugging.** The CDP port, devtools, and benchmark harness from upstream are removed from the source, not just switched off.
 - 🔒 **Locked extension.** Only the bundled uBlock Origin Lite payload next to the exe can load, and only if its version matches the pinned release exactly. No flag or environment override.
 - 🧭 **Restricted navigation.** The shell only navigates to Spotify domains. External links open in your browser only for `spotify.com` and its subdomains; popups, downloads, and permission requests are denied.
-- 🚫 **No telemetry.** No analytics, no proxying, no credential extraction. Your session lives in a local WebView2 profile under `%LOCALAPPDATA%\Rustify`, like a browser profile.
-- 🎧 **Content filtering built in.** uBlock Origin Lite with its default rulesets, loaded automatically. Premium upsell popups are auto-dismissed and upgrade banners hidden.
-- 🖥️ **Native Windows feel.** Custom title bar, resize edges, system tray with close-to-tray, single instance, remembered window size and position, and Windows media-session (SMTC) integration.
-- ✅ **Verifiable releases.** Built by GitHub Actions from the tagged source, with `SHA256SUMS.txt`, a build provenance attestation, pinned actions, minimal workflow permissions, Dependabot, and `cargo audit` in CI.
+- 🚫 **No telemetry.** No analytics, no proxying, no credential extraction, no update checks, no network client in the app code. Your session lives in a local WebView2 profile under `%LOCALAPPDATA%\Rustify`, like a browser profile.
+- 🎧 **Content filtering built in.** uBlock Origin Lite with its default rulesets, loaded automatically, nothing extra to install. Premium upsell popups are auto-dismissed and upgrade banners hidden.
+- 🖥️ **Native Windows feel.** Custom title bar, resize edges, DWM shadow, and a window that remembers its size and position.
+- 📌 **System tray.** Close hides to tray and keeps playing; show, hide, reload, and quit from the tray menu. Single instance, so it never opens twice.
+- 🎛️ **Media keys and SMTC.** Windows media-session integration, so the keyboard media keys and the Windows volume overlay control playback.
+- 📦 **Installer or portable.** A per-user installer with no administrator rights, or a portable zip that extracts anywhere and runs. The uninstaller asks whether to delete your local profile.
+- ✅ **Verifiable releases.** Built by GitHub Actions from the tagged source, with `SHA256SUMS.txt`, a build provenance attestation, actions pinned to full commit SHAs, minimal workflow permissions, Dependabot, and `cargo audit` in CI.
+- 🔍 **Small enough to audit.** The app is essentially one Rust file, `app/src/main.rs`, with the full source public.
+- 🦀 **Rust + WebView2.** A native shell built on `wry` and `tao`, using the WebView2 runtime already on most Windows systems instead of shipping a whole browser.
+- 💸 **Free and open source.** MIT licensed, upstream credit preserved, no account with us, no subscription, no paywall.
 
 ## Security
 
