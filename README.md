@@ -40,6 +40,22 @@ It is a fork of [Rustify](https://github.com/new-Sinote/Rustify) by new-Sinote, 
 - 🖥️ **Native Windows feel.** Custom title bar, resize edges, system tray with close-to-tray, single instance, remembered window size and position, and Windows media-session (SMTC) integration.
 - ✅ **Verifiable releases.** Built by GitHub Actions from the tagged source, with `SHA256SUMS.txt`, a build provenance attestation, pinned actions, minimal workflow permissions, Dependabot, and `cargo audit` in CI.
 
+## Security
+
+This is the point of the fork, so here it is plainly. **Any wrapper around a web player controls the WebView in which you type your password.** A malicious wrapper could inject script into the login page and steal credentials or the session. That is true of every app in this category, including this one, and no amount of marketing changes it.
+
+What Rustify Hardened does about it:
+
+- **Small enough to audit.** The app is essentially one Rust file, `app/src/main.rs`, and the full source is public.
+- **No remote debugging.** No CDP port, devtools disabled, and the benchmark harness that used CDP was removed from this fork entirely, not switched off.
+- **Locked extension.** The uBlock Origin Lite payload is pinned to one version, fetched from the official uBlock Origin release at build time, and verified against a SHA-256 hash before use. At runtime the app refuses to load it if the bundled manifest version does not match the pin exactly. There is no flag or environment override to load a different extension.
+- **Restricted navigation.** Inside the app, navigation is limited to an allowlist of Spotify and Cloudflare challenge hosts. Links elsewhere are blocked, not handed to the shell; only `https://spotify.com` and its subdomains may open in your default browser. Popups, downloads, and permission requests from the page are denied.
+- **Nothing phoning home.** No telemetry, no analytics, no update checks, and no network client in the app code. The only traffic is the Spotify Web Player inside WebView2.
+- **Verifiable releases.** Built by GitHub Actions from the tagged source, with `SHA256SUMS.txt` and a build provenance attestation. Actions are pinned to full commit SHAs, workflow permissions are minimal, dependencies are audited with `cargo audit` in CI and kept current by Dependabot.
+- **Your session stays local.** It lives only in the WebView2 profile under `%LOCALAPPDATA%\Rustify`, like a browser profile, and the uninstaller asks whether to delete it.
+
+Known limits, honestly: the binary is not code-signed, so SmartScreen warns on first run; verify the checksum and attestation, or build from source. A clean `cargo audit` is not a guarantee. The full threat model and how to report a vulnerability privately are in [SECURITY.md](SECURITY.md).
+
 ## Download
 
 Grab the installer (`Rustify-Hardened-<version>-x64-setup.exe`) or `Rustify-Hardened-portable.zip` from the [latest release](https://github.com/Rifky-AmongUs/Rustify-Hardened/releases/latest).
@@ -114,12 +130,6 @@ Installer: `.\app\installer\build.ps1` (add `-SkipBuild -SkipUblockFetch` to pac
 > The best way to contribute is to grab a build from the [Releases](https://github.com/Rifky-AmongUs/Rustify-Hardened/releases) page and use it: find where it breaks, and say where it could be better.
 >
 > Ready to write code? [CONTRIBUTING.md](./CONTRIBUTING.md) covers setup and the checks to run. Security reports go through GitHub private vulnerability reporting, as described in [SECURITY.md](SECURITY.md).
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=Rifky-AmongUs%2FRustify-Hardened&type=date&legend=bottom-right">
- <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Rifky-AmongUs/Rustify-Hardened&type=date&legend=bottom-right" />
-</a>
 
 ## Contributors
 
