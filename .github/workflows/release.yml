@@ -54,16 +54,14 @@ jobs:
           Copy-Item "app/installer/ublock-payload/LICENSE.txt" "$stage/UBOL_LICENSE.txt"
           Copy-Item "app/installer/ublock-payload/SOURCE.txt" "$stage/UBOL_SOURCE.txt"
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/Rustify-Hardened-portable.zip" -Force
-          # NSIS is not on the runner image. Fetch the pinned official zip
-          # and verify its SHA-256 before running makensis from it.
-          $nsisVersion = "3.13"
-          $nsisSha256 = "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8"
-          $nsisZip = "$env:RUNNER_TEMP/nsis-$nsisVersion.zip"
-          Invoke-WebRequest "https://downloads.sourceforge.net/project/nsis/NSIS%203/$nsisVersion/nsis-$nsisVersion.zip" -OutFile $nsisZip
-          $actual = (Get-FileHash $nsisZip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $nsisSha256) { throw "NSIS zip hash mismatch: $actual" }
-          Expand-Archive $nsisZip -DestinationPath "$env:RUNNER_TEMP/nsis" -Force
-          $makensis = "$env:RUNNER_TEMP/nsis/nsis-$nsisVersion/Bin/makensis.exe"
+          # NSIS is not on the runner image, and SourceForge mirrors do
+          # not serve byte-identical zips, so a pinned zip hash breaks.
+          # Chocolatey's nsis package is version-pinned here and itself
+          # checksum-verifies the official installer it downloads.
+          choco install nsis --version=3.13.0 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed" }
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { throw "makensis not found at $makensis" }
           ./app/installer/build.ps1 -SkipBuild -SkipUblockFetch -Makensis $makensis
           Copy-Item "app/dist/*setup.exe" "dist/"
           $lines = Get-ChildItem "dist" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | ForEach-Object {
