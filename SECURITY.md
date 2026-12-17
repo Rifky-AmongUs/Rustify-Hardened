@@ -8,7 +8,7 @@ unofficial project and is not affiliated with Spotify AB.
 
 Any wrapper around a web player controls the WebView in which you type your
 password. A malicious wrapper could, in principle, inject script into the
-login page and steal credentials or the session. That is true of every app
+login page and steal your sign-in code, password, or session. That is true of every app
 in this category, including this one. No amount of marketing changes it.
 
 What this fork does about it:
