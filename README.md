@@ -32,7 +32,7 @@ It is a fork of [Rustify](https://github.com/new-Sinote/Rustify) by new-Sinote, 
 ## Highlights
 
 - 🎵 **Real Spotify.** The official `open.spotify.com` web player, your account, your playlists, Spotify's own playback and Widevine DRM. Free and Premium both work, and listening counts toward things like Spotify Wrapped.
-- 🪶 **Lightweight.** No Electron, no bundled Chromium, no browser chrome around the player. Roughly **300 MB of RAM** while playing with the window open, measured on the maintainer's PC, against 730+ MB for Spotify in a browser tab.
+- 🪶 **Lightweight.** No Electron, no bundled Chromium, no browser chrome around the player. Roughly **300 MB of RAM** while playing with the window open and a Canvas animation running, measured on the maintainer's PC, against 730+ MB for Spotify in a browser tab. Hidden in the tray it stays in that range until Windows trims the working set, after which Task Manager can show far less.
 - 🛡️ **No remote debugging.** The CDP port, devtools, and benchmark harness from upstream are removed from the source, not just switched off.
 - 🔒 **Locked extension.** Only the bundled uBlock Origin Lite payload next to the exe can load, and only if its version matches the pinned release exactly. No flag or environment override.
 - 🧭 **Restricted navigation.** The shell only navigates to Spotify domains. External links open in your browser only for `spotify.com` and its subdomains; popups, downloads, and permission requests are denied.
