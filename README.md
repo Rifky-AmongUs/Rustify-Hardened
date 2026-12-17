@@ -65,11 +65,27 @@ Known limits, honestly: the binary is not code-signed, so SmartScreen warns on f
 
 ## Download
 
-Grab the installer (`Rustify-Hardened-<version>-x64-setup.exe`) or `Rustify-Hardened-portable.zip` from the [latest release](https://github.com/Rifky-AmongUs/Rustify-Hardened/releases/latest).
+Two ways in, both from the [latest release](https://github.com/Rifky-AmongUs/Rustify-Hardened/releases/latest):
 
-- ✅ **Windows 10/11 x64** · WebView2 Evergreen Runtime (already present on most systems). The installer is per-user, no administrator rights. The portable zip just extracts anywhere and runs `rustify.exe`.
-- Sign in with your Spotify **email and password**. Google, Apple, Facebook, and other third-party sign-in buttons do not work yet; third-party sign-in support is coming soon.
-- The binary is not code-signed, so SmartScreen warns on first run: **More info** › **Run anyway**. Verify first if you like:
+1. **The installer** (`Rustify-Hardened-<version>-x64-setup.exe`) is the easy one. Per-user, no administrator rights, Start Menu and Desktop shortcuts. Start here.
+2. **The portable zip** (`Rustify-Hardened-portable.zip`) extracts anywhere and runs `rustify.exe`. For when you want no install at all.
+
+Rustify Hardened is **young**: it works, and it still has edges. [Say so](https://github.com/Rifky-AmongUs/Rustify-Hardened/issues) when you find one.
+
+Sign in with your Spotify **email and password**. Google, Apple, Facebook, and other third-party sign-in buttons do not work yet; third-party sign-in support is coming soon.
+
+**Platforms**
+
+- ✅ **Windows** · 10/11 x64. An installer and a portable zip. If SmartScreen stops the unsigned build: **More info** › **Run anyway**
+- ❌ **macOS** · not supported. The shell is built on WebView2, which only exists on Windows, and its Widevine support is what lets the Spotify Web Player play protected audio.
+- ❌ **Linux** · not supported, for the same reason. The usual Linux webview (WebKitGTK) has no Widevine, so the web player would load but not play.
+- ❌ **Android / iOS** · not supported. Spotify's own app is the way there.
+
+✅ Supported · ❌ Not supported
+
+**System requirements:** Windows 10/11 x64 and the WebView2 Evergreen Runtime, already present on most systems.
+
+**[Security policy](SECURITY.md)**: why the Windows builds are not signed yet, what the app sends over the network (nothing of its own), and how to verify a release yourself:
 
 ```sh
 gh attestation verify Rustify-Hardened-portable.zip --repo Rifky-AmongUs/Rustify-Hardened
