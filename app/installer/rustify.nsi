@@ -19,7 +19,7 @@ SetCompressorDictSize 64
 
 Name "${APP_NAME} ${APP_VERSION}"
 BrandingText "${APP_NAME}"
-OutFile "..\dist\${APP_NAME}-${APP_VERSION}-x64-setup.exe"
+OutFile "..\dist\Rustify-Hardened-${APP_VERSION}-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 InstallDirRegKey HKCU "Software\${APP_NAME}" "InstallDir"
 RequestExecutionLevel user
