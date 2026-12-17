@@ -101,7 +101,9 @@ Measured on the maintainer's PC with **Rustify Hardened v0.3.2**, private workin
 | Playing, hidden in the tray, settled | **~90-135 MB** |
 | Playing, hidden in the tray, track change | **~280 MB** briefly, then settles again |
 
-Right after hiding, usage stays near the window-open figure for a while, then Windows trims the working set and it settles around 90-135 MB. That drop is Windows reclaiming pages, not the app freeing its heap. Track changes fault pages back in, briefly returning to roughly 280 MB, and spiking higher, up to about 415 MB in our testing.
+Right after hiding, usage stays near the window-open figure for a while, then Windows trims the working set and it settles around 90-135 MB. That drop is Windows reclaiming pages, not the app freeing its heap.
+
+**Why it jumps when the track changes:** a new track is the busiest moment for the web player. Spotify loads the next song's audio, artwork, Canvas animation, lyrics and queue state, and redraws the Now Playing panel, all at once. Pages Windows had trimmed get faulted back in, so usage briefly returns to roughly 280 MB, spiking higher, up to about 415 MB in our testing, before settling again. That sawtooth is normal for a web player in a WebView; what would worry us is a number that only climbs and never comes back down, and we did not see that.
 
 For comparison, upstream measured Spotify Desktop at **773.4 MB** and Spotify in Edge at **732.7 MB** playing peak on a Windows 11 x64 machine ([v0.2.0 Certification Report](docs/CERTIFICATION_0.2.0.md), [Performance Research](docs/PERFORMANCE_RESEARCH.md), kept from upstream with attribution). Different machine and method, so read it as an order of magnitude, not a lab result.
 
