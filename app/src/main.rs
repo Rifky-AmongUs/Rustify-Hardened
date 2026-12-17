@@ -46,8 +46,9 @@ use wry::{
     WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
-const APP_NAME: &str = "Rustify";
-const APP_VERSION: &str = "0.3.0";
+const APP_NAME: &str = "Rustify Hardened";
+const APP_VERSION: &str = "0.3.1";
+const UBLOCK_VERSION: &str = "2026.1124.1811";
 const START_URL: &str = "https://open.spotify.com/";
 const BAR_HEIGHT: f64 = 40.0;
 const HYDRATE_TRIM: Duration = Duration::from_secs(30);
@@ -106,7 +107,7 @@ body.maximized #max{display:none}
       <rect x="14.8" y="12.5" width="2.4" height="11.5" rx="1.2" fill="#0a0a0a"/>
       <rect x="18.6" y="15" width="2.4" height="9" rx="1.2" fill="#0a0a0a"/>
     </svg>
-    <div id="title">Rustify</div>
+    <div id="title">Rustify Hardened</div>
     <div id="subtitle">Spotify Web Player</div>
   </div>
   <div class="btn" id="min" title="Minimize" aria-label="Minimize">
@@ -312,8 +313,8 @@ fn main() {
     if let Err(error) = run() {
         log(format!("fatal={error}"));
         show_error(&format!(
-            "Rustify could not start.\n\n{error}\n\n\
-             Rustify needs the Microsoft Edge WebView2 Runtime.\n\
+            "Rustify Hardened could not start.\n\n{error}\n\n\
+             Rustify Hardened needs the Microsoft Edge WebView2 Runtime.\n\
              Install it from https://developer.microsoft.com/microsoft-edge/webview2/ and try again."
         ));
     }
@@ -322,21 +323,7 @@ fn main() {
 fn run() -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let _ = APP_START.set(started);
-    #[cfg(feature = "bench")]
-    let args: Vec<String> = std::env::args().collect();
-
-    #[cfg(feature = "bench")]
-    let data_dir = arg_value(&args, "--profile")
-        .map(PathBuf::from)
-        .unwrap_or_else(default_data_dir);
-    #[cfg(not(feature = "bench"))]
     let data_dir = default_data_dir();
-
-    #[cfg(feature = "bench")]
-    let log_path = arg_value(&args, "--log")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| data_dir.join("rustify.log"));
-    #[cfg(not(feature = "bench"))]
     let log_path = data_dir.join("rustify.log");
     fs::create_dir_all(&data_dir)?;
     init_log(&log_path);
@@ -361,40 +348,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    #[cfg(feature = "bench")]
-    let cdp = arg_value(&args, "--cdp");
-    #[cfg(not(feature = "bench"))]
-    let cdp: Option<String> = None;
-
-    #[cfg(feature = "bench")]
-    let url = arg_value(&args, "--url").unwrap_or_else(|| START_URL.to_string());
-    #[cfg(not(feature = "bench"))]
     let url = START_URL.to_string();
-
-    #[cfg(feature = "bench")]
-    let no_trim = args.iter().any(|arg| arg == "--no-trim");
-    #[cfg(not(feature = "bench"))]
     let no_trim = false;
-
-    #[cfg(feature = "bench")]
-    let trim_sec = arg_value(&args, "--trim-sec")
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(TRIM_INTERVAL.as_secs());
-    #[cfg(not(feature = "bench"))]
     let trim_sec = TRIM_INTERVAL.as_secs();
-
-    #[cfg(feature = "bench")]
-    let pause_sec = arg_value(&args, "--pause-sec")
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(PAUSE_DEBOUNCE.as_secs());
-    #[cfg(not(feature = "bench"))]
     let pause_sec = PAUSE_DEBOUNCE.as_secs();
-
-    #[cfg(feature = "bench")]
-    let gap_sec = arg_value(&args, "--gap-sec")
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(POST_GAP_TRIM.as_secs());
-    #[cfg(not(feature = "bench"))]
     let gap_sec = POST_GAP_TRIM.as_secs();
 
     log(format!(
@@ -432,12 +389,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     correct_client_size(&window, saved_width, saved_height);
 
     let mut context = WebContext::new(Some(data_dir.join("WebView2")));
-    let mut browser_args = String::from(
-        "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required",
-    );
-    if let Some(port) = &cdp {
-        browser_args.push_str(&format!(" --remote-debugging-port={port}"));
-    }
+    let browser_args =
+        "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required";
     log(format!("browser_args={browser_args}"));
 
     let proxy_nav = proxy.clone();
@@ -450,8 +403,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         .with_theme(Theme::Dark)
         .with_background_color((12, 12, 12, 255))
         .with_autoplay(true)
-        .with_devtools(cfg!(any(debug_assertions, feature = "bench")))
-        .with_additional_browser_args(&browser_args)
+        .with_devtools(false)
+        .with_additional_browser_args(browser_args)
         .with_initialization_script_for_main_only(HIDE_UPSELLS_JS, true)
         .with_navigation_handler(move |target| {
             let parsed = match Url::parse(&target) {
@@ -466,7 +419,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             let host = parsed.host_str().unwrap_or("unknown");
             log(format!("nav blocked host={host} scheme={}", parsed.scheme()));
-            if matches!(parsed.scheme(), "http" | "https") {
+            if parsed.scheme() == "https" && is_spotify_host(parsed.host_str()) {
                 open_external(parsed.as_str());
             }
             let _ = proxy_nav.send_event(UserEvent::Show);
@@ -543,7 +496,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         .with_bounds(bar_rect)
         .with_theme(Theme::Dark)
         .with_background_color((0, 0, 0, 255))
-        .with_additional_browser_args(&browser_args)
+        .with_additional_browser_args(browser_args)
         .with_ipc_handler(move |request| {
             let event = match request.body().as_str() {
                 "drag" => Some(UserEvent::Drag),
@@ -706,7 +659,7 @@ fn acquire_single_instance() -> bool {
         match CreateMutexW(None, true, w!("Local\\Rustify.SingleInstance")) {
             Ok(handle) => {
                 if GetLastError() == ERROR_ALREADY_EXISTS {
-                    if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("Rustify")) {
+                    if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("Rustify Hardened")) {
                         let _ = ShowWindow(hwnd, SW_SHOW);
                         let _ = ShowWindow(hwnd, SW_RESTORE);
                         let _ = SetForegroundWindow(hwnd);
@@ -727,11 +680,11 @@ fn acquire_single_instance() -> bool {
 }
 
 fn setup_tray(proxy: EventLoopProxy<UserEvent>) -> Result<TrayIcon, Box<dyn Error>> {
-    let show = MenuItem::with_id("show", "Show Rustify", true, None);
+    let show = MenuItem::with_id("show", "Show Rustify Hardened", true, None);
     let hide = MenuItem::with_id("hide", "Hide to tray", true, None);
     let reload = MenuItem::with_id("reload", "Reload player", true, None);
     let data = MenuItem::with_id("data", "Open data folder", true, None);
-    let about = MenuItem::with_id("about", "About Rustify", true, None);
+    let about = MenuItem::with_id("about", "About Rustify Hardened", true, None);
     let quit = MenuItem::with_id("quit", "Quit", true, None);
     let sep_one = PredefinedMenuItem::separator();
     let sep_two = PredefinedMenuItem::separator();
@@ -980,6 +933,10 @@ fn chrome_rect(x: f64, y: f64, width: f64, height: f64) -> wry::Rect {
     }
 }
 
+fn is_spotify_host(host: Option<&str>) -> bool {
+    matches!(host, Some(host) if host == "spotify.com" || host.ends_with(".spotify.com"))
+}
+
 fn is_allowed_host(host: Option<&str>) -> bool {
     matches!(
         host,
@@ -1120,7 +1077,7 @@ fn show_about() {
         MessageBoxW(
             None,
             &message,
-            w!("About Rustify"),
+            w!("About Rustify Hardened"),
             MB_OK | MB_ICONINFORMATION,
         );
     }
@@ -1129,7 +1086,7 @@ fn show_about() {
 fn show_error(message: &str) {
     unsafe {
         let text = HSTRING::from(message);
-        MessageBoxW(None, &text, w!("Rustify"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &text, w!("Rustify Hardened"), MB_OK | MB_ICONERROR);
     }
 }
 
@@ -1175,34 +1132,39 @@ fn load_window_icon() -> Option<WindowIcon> {
     WindowIcon::from_rgba(rgba, width, height).ok()
 }
 
-#[cfg(any(feature = "bench", feature = "ublock"))]
-fn arg_value(args: &[String], name: &str) -> Option<String> {
-    args.iter()
-        .position(|arg| arg == name)
-        .and_then(|index| args.get(index + 1))
-        .cloned()
-}
-
 #[cfg(feature = "ublock")]
 fn ublock_extension_path() -> Option<PathBuf> {
-    let args: Vec<String> = std::env::args().collect();
-    let explicit = arg_value(&args, "--ublock-ext")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("RUSTIFY_UBLOCK_EXT").map(PathBuf::from));
-    if let Some(path) = explicit {
-        if path.join("manifest.json").is_file() {
-            return Some(path);
-        }
-        log(format!(
-            "ublock_ext_invalid path={} (manifest.json not found)",
-            path.display()
-        ));
-    }
+    // Hardened builds only ever load the uBlock Origin Lite payload bundled
+    // next to the executable, at the exact pinned version. There is no
+    // command-line or environment override.
     let bundled = std::env::current_exe().ok().and_then(|exe| {
         exe.parent()
             .map(|dir| dir.join("extensions").join("ublock"))
     })?;
-    bundled.join("manifest.json").is_file().then_some(bundled)
+    let manifest = bundled.join("manifest.json");
+    let text = match fs::read_to_string(&manifest) {
+        Ok(text) => text,
+        Err(_) => {
+            log("ublock_ext_invalid reason=manifest_missing");
+            return None;
+        }
+    };
+    if manifest_version(&text).as_deref() != Some(UBLOCK_VERSION) {
+        log("ublock_ext_invalid reason=version_mismatch");
+        return None;
+    }
+    Some(bundled)
+}
+
+#[cfg(feature = "ublock")]
+fn manifest_version(text: &str) -> Option<String> {
+    let key = text.find("\"version\"")?;
+    let rest = &text[key + "\"version\"".len()..];
+    let colon = rest.find(':')?;
+    let rest = rest[colon + 1..].trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
 }
 
 fn init_log(path: &Path) {
