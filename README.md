@@ -72,7 +72,7 @@ Two ways in, both from the [latest release](https://github.com/Rifky-AmongUs/Rus
 
 Rustify Hardened is **young**: it works, and it still has edges. [Say so](https://github.com/Rifky-AmongUs/Rustify-Hardened/issues) when you find one.
 
-Sign in with your Spotify **email**: Spotify emails you a one-time code, or use **Log in with password** if your account has one set. Google, Apple, Facebook, and other third-party sign-in buttons do not work yet; third-party sign-in support is coming soon.
+Sign in with your Spotify **email**: Spotify emails you a one-time code, or use **Log in with password** if your account has one set. Google, Apple, Facebook, and other third-party sign-in buttons do not work yet; third-party sign-in support is **coming soon**.
 
 **Platforms**
 
