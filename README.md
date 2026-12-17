@@ -32,7 +32,7 @@ It is a fork of [Rustify](https://github.com/new-Sinote/Rustify) by new-Sinote, 
 ## Highlights
 
 - 🎵 **Real Spotify.** The official `open.spotify.com` web player, your account, your playlists, Spotify's own playback and Widevine DRM. Free and Premium both work, and listening counts toward things like Spotify Wrapped.
-- 🪶 **Lightweight.** No Electron, no bundled Chromium, no browser chrome around the player. Roughly **300 MB of RAM** while playing with the window open and a Canvas animation running, measured on the maintainer's PC, against 730+ MB for Spotify in a browser tab. Hidden in the tray it stays in that range until Windows trims the working set, after which Task Manager can show far less.
+- 🪶 **Lightweight.** No Electron, no bundled Chromium, no browser chrome around the player. Roughly **300 MB of RAM** while playing, measured on the maintainer's PC, against 730+ MB for Spotify in a browser tab.
 - 🛡️ **No remote debugging.** The CDP port, devtools, and benchmark harness from upstream are removed from the source, not just switched off.
 - 🔒 **Locked extension.** Only the bundled uBlock Origin Lite payload next to the exe can load, and only if its version matches the pinned release exactly. No flag or environment override.
 - 🧭 **Restricted navigation.** The shell only navigates to Spotify domains. External links open in your browser only for `spotify.com` and its subdomains; popups, downloads, and permission requests are denied.
@@ -93,15 +93,17 @@ gh attestation verify Rustify-Hardened-portable.zip --repo Rifky-AmongUs/Rustify
 
 ## Performance
 
-Upstream measured Rustify v0.2.0 (before uBlock Origin Lite was added) on a Windows 11 x64 machine, Proportional Set Size across the whole process tree:
+Measured on the maintainer's PC with **Rustify Hardened v0.3.2**, private working set across the whole process tree, uBlock Origin Lite active:
 
-| Measurement | Rustify 0.2.0 | Spotify Desktop | Spotify in Edge |
-|---|---:|---:|---:|
-| Paused, hidden peak | **95.1 MB** | 754.6 MB | 754.2 MB |
-| Playing peak | **263.3 MB** | 773.4 MB | 732.7 MB |
-| Playing average | **226.9 MB** | — | — |
+| Condition | RAM |
+|---|---:|
+| Playing, window open, Canvas animation running | **~295 MB** average, 314 MB peak |
+| Playing, hidden in the tray | **~300-350 MB**, until Windows trims the working set |
+| Playing, hidden in the tray after a Windows trim | **~70-190 MB** in Task Manager |
 
-Measured on the maintainer's PC with v0.3.2, private working set across the whole process tree: about **295 MB** average while playing with the window open and a Canvas animation running, uBlock Origin Lite active. Hidden in the tray it stays in the same range until Windows trims the working set, after which Task Manager can show far less; that trim is Windows reclaiming pages, not the app freeing its heap, so treat any single tray reading with suspicion. Methodology and caveats for the upstream numbers: [v0.2.0 Certification Report](docs/CERTIFICATION_0.2.0.md) and [Performance Research](docs/PERFORMANCE_RESEARCH.md), kept from upstream with attribution.
+Hiding in the tray does not by itself make the app lighter. The low tray readings are Windows reclaiming working-set pages, not the app freeing its heap, so treat any single tray number with suspicion. Track changes can also spike usage briefly, up to about 415 MB in our testing.
+
+For comparison, upstream measured Spotify Desktop at **773.4 MB** and Spotify in Edge at **732.7 MB** playing peak on a Windows 11 x64 machine ([v0.2.0 Certification Report](docs/CERTIFICATION_0.2.0.md), [Performance Research](docs/PERFORMANCE_RESEARCH.md), kept from upstream with attribution). Different machine and method, so read it as an order of magnitude, not a lab result.
 
 ## Content filtering limitations
 
