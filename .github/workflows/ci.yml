@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and audit (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit dependencies
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          working-directory: app
+
+      - name: Fetch pinned uBlock Origin Lite payload
+        shell: pwsh
+        run: ./app/installer/fetch-ublock.ps1
+
+      - name: Build release binary
+        shell: pwsh
+        working-directory: app
+        run: cargo build --release --features ublock --locked
+
+      - name: Package portable build with checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = "dist/Rustify-Hardened-portable"
+          New-Item -ItemType Directory -Force -Path "$stage/extensions/ublock" | Out-Null
+          Copy-Item "app/target/release/rustify.exe" "$stage/rustify.exe"
+          Copy-Item "app/installer/ublock-payload/*" "$stage/extensions/ublock" -Recurse -Force
+          Copy-Item "LICENSE" "$stage/LICENSE.txt"
+          Copy-Item "app/installer/ublock-payload/LICENSE.txt" "$stage/UBOL_LICENSE.txt"
+          Copy-Item "app/installer/ublock-payload/SOURCE.txt" "$stage/UBOL_SOURCE.txt"
+          $zip = "dist/Rustify-Hardened-portable.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ASCII -NoNewline -Value "$hash  Rustify-Hardened-portable.zip`n"
+          "sha256=$hash"
+          "size=$((Get-Item $zip).Length)"
+
+      - name: Upload portable build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Rustify-Hardened-portable
+          path: |
+            dist/Rustify-Hardened-portable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
