@@ -1,0 +1,1020 @@
+//! WebView2 host: async environment/controller creation, navigation
+//! allowlist, handler registration, audio watch, and the tray
+//! visibility + memory-level sequencing.
+//!
+//! Everything runs on the single STA UI thread. Creation is purely
+//! callback-driven: no threads, no channels, no waits. Host state lives
+//! behind `Rc<RefCell<HostInner>>` solely because WebView2 completion
+//! and event handlers need to mutate it later.
+//!
+//! Borrow discipline: a handler closure must NEVER hold the `RefCell`
+//! borrow while invoking an external callback or a COM method that
+//! could re-enter this code. Every handler first clones the `Rc`
+//! callbacks / COM interfaces it needs out of `HostInner`, drops the
+//! borrow, and only then acts.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use webview2_com::{
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler,
+};
+use windows::core::{Interface as _, BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOW, SW_SHOWNORMAL};
+
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
+    ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
+    ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationStartingEventArgs,
+    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2ProcessFailedEventArgs, ICoreWebView2_19, ICoreWebView2_4, ICoreWebView2_8,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+};
+
+use crate::logging;
+
+pub const BROWSER_ARGUMENTS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required";
+pub const START_URL: &str = "https://open.spotify.com/";
+
+/// Scoped cosmetic script (ported from the pre-migration app): hides
+/// Spotify's top-nav Premium upsell buttons and the Premium offer dialog.
+/// Selectors are Spotify's own `data-testid`s; playback, DRM and audio
+/// paths are untouched. Registered via
+/// `AddScriptToExecuteOnDocumentCreated` so it applies on every document.
+const HIDE_UPSELLS_JS: &str = r#"
+(function () {
+  var css = '[data-testid="global-nav-bar"] button[data-testid="upgrade-button"],' +
+            '[data-testid="global-nav-bar"] a[href="/download"]{display:none !important}';
+  function apply() {
+    if (!document.head) return;
+    if (document.getElementById('rustify-hide-upsells')) return;
+    var el = document.createElement('style');
+    el.id = 'rustify-hide-upsells';
+    el.textContent = css;
+    document.head.appendChild(el);
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', apply, { once: true });
+  } else {
+    apply();
+  }
+})();
+"#;
+
+/// Hosts allowlisted at `https`; `chrome-extension` (the pinned uBlock
+/// Origin Lite) and `about:blank` are allowed by scheme instead.
+const ALLOWED_HOSTS: [&str; 12] = [
+    "open.spotify.com",
+    "accounts.spotify.com",
+    "www.spotify.com",
+    "spotify.com",
+    "challenges.cloudflare.com",
+    "accounts.google.com",
+    "www.google.com",
+    "appleid.apple.com",
+    "www.facebook.com",
+    "m.facebook.com",
+    "web.facebook.com",
+    "graph.facebook.com",
+];
+
+pub struct WebViewConfig {
+    pub user_data_folder: std::path::PathBuf,
+    pub browser_arguments: String,
+    pub devtools_enabled: bool,
+    pub start_url: String,
+    pub initial_bounds: (i32, i32),
+    pub on_audio_changed: Rc<dyn Fn(bool)>,
+    pub on_page_loaded: Rc<dyn Fn()>,
+}
+
+/// Private host state. Handler objects and tokens are stored here so
+/// the registrations stay alive for the webview's lifetime; the
+/// `#[allow(dead_code)]` fields are never read back.
+#[allow(dead_code)]
+struct HostInner {
+    hwnd: HWND,
+    initial_bounds: (i32, i32),
+    start_url: String,
+    devtools_enabled: bool,
+    on_audio_changed: Rc<dyn Fn(bool)>,
+    on_page_loaded: Rc<dyn Fn()>,
+    env: Option<ICoreWebView2Environment>,
+    controller: Option<ICoreWebView2Controller>,
+    webview: Option<ICoreWebView2>,
+    nav_starting_handler: Option<windows::core::IUnknown>,
+    nav_starting_token: i64,
+    nav_completed_handler: Option<windows::core::IUnknown>,
+    nav_completed_token: i64,
+    new_window_handler: Option<windows::core::IUnknown>,
+    new_window_token: i64,
+    permission_handler: Option<windows::core::IUnknown>,
+    permission_token: i64,
+    download_handler: Option<windows::core::IUnknown>,
+    download_token: i64,
+    process_failed_handler: Option<windows::core::IUnknown>,
+    process_failed_token: i64,
+    audio_handler: Option<windows::core::IUnknown>,
+    audio_token: i64,
+    /// Environment-recreate attempts remaining for `BrowserProcessExited`
+    /// recovery (arm in `new`, decrement per recreate, reset on success).
+    /// Bounded so a persistently crashing browser process cannot spin the
+    /// STA thread recreating environments forever.
+    env_recreate_attempts_left: u32,
+    /// Pending backoff timer id for a scheduled environment recreate.
+    env_recreate_timer_id: usize,
+    /// Captured at startup so `BrowserProcessExited` recovery can recreate
+    /// the environment identically (same folder/flags/extensions).
+    env_folder: std::path::PathBuf,
+    env_options: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2EnvironmentOptions,
+    browser_arguments: String,
+}
+
+const ENV_RECREATE_MAX_ATTEMPTS: u32 = 3;
+pub const ENV_RECREATE_TIMER_ID: usize = 9001;
+const ENV_RECREATE_BACKOFF_MS: [u32; 3] = [250, 1_000, 4_000];
+
+pub struct WebViewHost {
+    inner: Rc<RefCell<HostInner>>,
+}
+
+impl WebViewHost {
+    pub fn new(hwnd: HWND, config: WebViewConfig) -> windows::core::Result<Self> {
+        let inner = Rc::new(RefCell::new(HostInner {
+            hwnd,
+            initial_bounds: config.initial_bounds,
+            start_url: config.start_url.clone(),
+            devtools_enabled: config.devtools_enabled,
+            on_audio_changed: config.on_audio_changed.clone(),
+            on_page_loaded: config.on_page_loaded.clone(),
+            env: None,
+            controller: None,
+            webview: None,
+            nav_starting_handler: None,
+            nav_starting_token: 0,
+            nav_completed_handler: None,
+            nav_completed_token: 0,
+            new_window_handler: None,
+            new_window_token: 0,
+            permission_handler: None,
+            permission_token: 0,
+            download_handler: None,
+            download_token: 0,
+            process_failed_handler: None,
+            process_failed_token: 0,
+            audio_handler: None,
+            audio_token: 0,
+            env_folder: config.user_data_folder.clone(),
+            // Placeholder, overwritten immediately below (before any
+            // recreate can be scheduled) with the real startup options.
+            env_options: CoreWebView2EnvironmentOptions::default().into(),
+            browser_arguments: config.browser_arguments.clone(),
+            env_recreate_attempts_left: ENV_RECREATE_MAX_ATTEMPTS,
+            env_recreate_timer_id: 0,
+        }));
+
+        let options = CoreWebView2EnvironmentOptions::default();
+        // SAFETY: `set_additional_browser_arguments` writes through the
+        // options object's own `UnsafeCell<String>`; `options` is a
+        // plain local not shared with any other thread, and the value
+        // is consumed synchronously below (the COM copy is made by the
+        // loader call itself).
+        unsafe {
+            options.set_additional_browser_arguments(config.browser_arguments.clone());
+            // Browser extensions must be enabled at environment level or
+            // `AddBrowserExtension` (pinned uBOL, see `extensions.rs`)
+            // fails. This only permits the one pinned extension our
+            // loader installs; it does not enable arbitrary loading.
+            options.set_are_browser_extensions_enabled(cfg!(feature = "ublock"));
+        }
+        if cfg!(feature = "ublock") {
+            logging::log("browser_extensions_enabled=on (pinned uBOL only)");
+        }
+        let options: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2EnvironmentOptions =
+            options.into();
+        let user_data_folder = HSTRING::from(config.user_data_folder.as_path());
+        {
+            let mut guard = inner.borrow_mut();
+            guard.env_folder = config.user_data_folder.clone();
+            guard.env_options = options.clone();
+            guard.browser_arguments = config.browser_arguments.clone();
+            guard.env_recreate_attempts_left = ENV_RECREATE_MAX_ATTEMPTS;
+            guard.env_recreate_timer_id = 0;
+        }
+
+        // The initial environment is created by `create_environment`
+        // (shared with BrowserProcessExited recovery below). A synchronous
+        // failure here is the only error `new` propagates.
+        create_environment(inner.clone(), &user_data_folder, &options)?;
+
+        Ok(Self { inner })
+    }
+
+    #[allow(dead_code)] // Phase 4/6 readiness checks.
+    pub fn is_ready(&self) -> bool {
+        self.inner.borrow().webview.is_some()
+    }
+
+    /// `WM_TIMER` id for environment-recreate backoff (see
+    /// `on_env_recreate_timer`). Exposed for `app.rs` timer routing.
+    #[allow(dead_code)]
+    pub const RECREATE_TIMER_ID: usize = ENV_RECREATE_TIMER_ID;
+
+    pub fn set_bounds(&self, width: i32, height: i32) {
+        let controller = self.inner.borrow().controller.clone();
+        let Some(controller) = controller else {
+            return;
+        };
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: width.max(1),
+            bottom: height.max(1),
+        };
+        // SAFETY: `controller` is a live WebView2 controller owned by
+        // this host on the STA thread; `rect` is a plain value.
+        let result = unsafe { controller.SetBounds(rect) };
+        if let Err(e) = result {
+            logging::log(format!("set_bounds_error={e}"));
+        }
+    }
+
+    pub fn hide_to_tray(&self, hwnd: HWND) {
+        // SAFETY: `hwnd` is the caller-owned main window handle on the
+        // STA thread; hiding it has no other precondition.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        let controller = self.inner.borrow().controller.clone();
+        if let Some(controller) = controller {
+            // SAFETY: live controller owned by this host on the STA thread.
+            let result = unsafe { controller.SetIsVisible(false) };
+            if let Err(e) = result {
+                logging::log(format!("set_is_visible_error={e}"));
+            }
+        }
+        self.set_memory_level(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, "low");
+    }
+
+    pub fn restore(&self, hwnd: HWND) {
+        self.set_memory_level(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, "normal");
+        let controller = self.inner.borrow().controller.clone();
+        if let Some(controller) = controller {
+            // SAFETY: live controller owned by this host on the STA thread.
+            let result = unsafe { controller.SetIsVisible(true) };
+            if let Err(e) = result {
+                logging::log(format!("set_is_visible_error={e}"));
+            }
+        }
+        // SAFETY: `hwnd` is the caller-owned main window handle on the
+        // STA thread; showing it has no other precondition.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+    }
+
+    pub fn park(&self) {
+        self.set_memory_level(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, "low");
+    }
+
+    pub fn wake(&self) {
+        self.set_memory_level(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, "normal");
+    }
+
+    fn set_memory_level(&self, level: COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, label: &str) {
+        let webview = self.inner.borrow().webview.clone();
+        let Some(webview) = webview else {
+            return;
+        };
+        let core19: Option<ICoreWebView2_19> = webview.cast().ok();
+        let Some(core19) = core19 else {
+            return;
+        };
+        // SAFETY: `core19` is a live `ICoreWebView2_19` cast from this
+        // host's own webview on the STA thread.
+        let result = unsafe { core19.SetMemoryUsageTargetLevel(level) };
+        match result {
+            Ok(()) => logging::log(format!("memory={label} ok")),
+            Err(e) => logging::log(format!("memory={label} error={e}")),
+        }
+    }
+}
+
+/// (Re)create the WebView2 environment asynchronously. Used at startup and
+/// by `BrowserProcessExited` recovery (a dead browser process invalidates
+/// the environment itself, so recreating only the controller would call
+/// into a corpse). On success the attempt budget resets. The caller owns
+/// `folder`/`options` for the synchronous call; completion keeps `inner`.
+fn create_environment(
+    inner: Rc<RefCell<HostInner>>,
+    folder: &HSTRING,
+    options: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2EnvironmentOptions,
+) -> Result<(), windows::core::Error> {
+    let env_inner = inner.clone();
+    let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+        move |error: windows::core::Result<()>, environment: Option<ICoreWebView2Environment>| {
+            match error {
+                Err(e) => {
+                    logging::log(format!("webview_env_failed code={:#x}", e.code().0));
+                    // Retry within the recreate budget (initial creation
+                    // counts as attempt 1 of the same budget).
+                    schedule_env_recreate_attempt(&env_inner, "env_create_failed");
+                    Ok(())
+                }
+                Ok(()) => {
+                    let Some(environment) = environment else {
+                        logging::log("webview_env_failed code=0x0");
+                        schedule_env_recreate_attempt(&env_inner, "env_create_null");
+                        return Ok(());
+                    };
+                    {
+                        let mut guard = env_inner.borrow_mut();
+                        guard.env = Some(environment);
+                        // Healthy environment: restore the full budget.
+                        guard.env_recreate_attempts_left = ENV_RECREATE_MAX_ATTEMPTS;
+                        guard.env_recreate_timer_id = 0;
+                    }
+                    create_controller(env_inner.clone());
+                    Ok(())
+                }
+            }
+        },
+    ));
+
+    // SAFETY: `folder` and `options` are caller-owned locals living through
+    // this synchronous loader call; `PCWSTR::null()` selects the default
+    // browser executable folder. The completion handler keeps the host
+    // `Rc` alive after the call returns.
+    unsafe {
+        CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), folder, Some(options), &handler)
+    }
+}
+
+/// If attempts remain, arm a one-shot STA timer to recreate the environment
+/// after an exponentially growing backoff (250ms -> 1s -> 4s), then return
+/// `true`. Returns `false` (and logs `env_recreate_exhausted`) when spent.
+fn schedule_env_recreate_attempt(inner: &Rc<RefCell<HostInner>>, reason: &str) -> bool {
+    let (hwnd, backoff_ms) = {
+        let mut guard = inner.borrow_mut();
+        if guard.env_recreate_attempts_left == 0 {
+            logging::log(format!(
+                "env_recreate_exhausted reason={reason} (giving up; app stays on blank window)"
+            ));
+            return false;
+        }
+        let used = (ENV_RECREATE_MAX_ATTEMPTS - guard.env_recreate_attempts_left) as usize;
+        let backoff = ENV_RECREATE_BACKOFF_MS[used.min(ENV_RECREATE_BACKOFF_MS.len() - 1)];
+        guard.env_recreate_attempts_left -= 1;
+        guard.env_recreate_timer_id = ENV_RECREATE_TIMER_ID;
+        (guard.hwnd, backoff)
+    };
+    logging::log(format!(
+        "env_recreate_scheduled reason={reason} backoff_ms={backoff_ms}"
+    ));
+    // `hwnd` is this host's stored main window; the platform timer helper
+    // delivers WM_TIMER to its window procedure, where the app routes
+    // ENV_RECREATE_TIMER_ID back into `on_env_recreate_timer`.
+    let armed = crate::platform::set_timer(hwnd, ENV_RECREATE_TIMER_ID, backoff_ms);
+    if !armed {
+        logging::log("env_recreate_scheduled reason=timer_arm_failed");
+    }
+    true
+}
+
+/// Timer-fire entry point for a scheduled environment recreate. Called by
+/// the app's `WM_TIMER` handler (STA thread) when it sees
+/// `ENV_RECREATE_TIMER_ID`. Recreates the environment with the same
+/// folder/options captured at startup.
+pub fn on_env_recreate_timer(host: &WebViewHost) {
+    let (folder, options, timer_id) = {
+        let guard = host.inner.borrow();
+        if guard.env_recreate_timer_id != ENV_RECREATE_TIMER_ID {
+            return;
+        }
+        (
+            HSTRING::from(guard.env_folder.as_os_str()),
+            guard.env_options.clone(),
+            guard.env_recreate_timer_id,
+        )
+    };
+    crate::platform::kill_timer(host.inner.borrow().hwnd, timer_id);
+    host.inner.borrow_mut().env_recreate_timer_id = 0;
+    if let Err(e) = create_environment(host.inner.clone(), &folder, &options) {
+        logging::log(format!(
+            "webview_env_recreate_failed code={:#x}",
+            e.code().0
+        ));
+        schedule_env_recreate_attempt(&host.inner, "env_recreate_call_failed");
+    }
+}
+
+/// Starts controller creation from the stored environment. The
+/// completion handler owns the host `Rc` until it fires.
+fn create_controller(inner: Rc<RefCell<HostInner>>) {
+    let env = inner.borrow().env.clone();
+    let Some(env) = env else {
+        return;
+    };
+    let ctrl_inner = inner.clone();
+    let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+        move |error: windows::core::Result<()>, controller: Option<ICoreWebView2Controller>| {
+            if let Err(e) = error {
+                logging::log(format!("webview_controller_failed code={:#x}", e.code().0));
+                return Ok(());
+            }
+            let Some(controller) = controller else {
+                logging::log("webview_controller_failed code=0x0");
+                return Ok(());
+            };
+            let (width, height) = {
+                let mut guard = ctrl_inner.borrow_mut();
+                guard.controller = Some(controller.clone());
+                // The host re-sizes via `WM_SIZE`/`set_bounds`
+                // afterwards; `initial_bounds` is the first size.
+                guard.initial_bounds
+            };
+            let rect = RECT {
+                left: 0,
+                top: 0,
+                right: width.max(1),
+                bottom: height.max(1),
+            };
+            // SAFETY: `controller` is the just-created live controller
+            // on the STA thread; `rect` is a plain value.
+            if let Err(e) = unsafe { controller.SetBounds(rect) } {
+                logging::log(format!("set_bounds_error={e}"));
+            }
+            // SAFETY: the controller owns the core webview; reading it
+            // back is a plain synchronous getter on the STA thread.
+            match unsafe { controller.CoreWebView2() } {
+                Ok(webview) => {
+                    on_webview_ready(ctrl_inner.clone(), controller, webview);
+                }
+                Err(e) => {
+                    logging::log(format!("webview_create_failed code={:#x}", e.code().0));
+                }
+            }
+            Ok(())
+        },
+    ));
+    let hwnd = inner.borrow().hwnd;
+    // SAFETY: `env` is the stored live environment, `hwnd` is this
+    // host's main window, and `handler` keeps the host `Rc` alive
+    // after this synchronous call returns.
+    if let Err(e) = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) } {
+        logging::log(format!("webview_controller_failed code={:#x}", e.code().0));
+    }
+}
+
+/// Wires the freshly created core webview: stores it, applies
+/// settings, registers every event handler before navigating.
+fn on_webview_ready(
+    inner: Rc<RefCell<HostInner>>,
+    _controller: ICoreWebView2Controller,
+    webview: ICoreWebView2,
+) {
+    let (devtools_enabled, start_url, on_page_loaded, on_audio_changed) = {
+        let mut guard = inner.borrow_mut();
+        guard.webview = Some(webview.clone());
+        (
+            guard.devtools_enabled,
+            guard.start_url.clone(),
+            guard.on_page_loaded.clone(),
+            guard.on_audio_changed.clone(),
+        )
+    };
+
+    // SAFETY: `webview` is the live core webview just created on the
+    // STA thread; `Settings()` returns a borrowed settings object
+    // owned by the webview.
+    match unsafe { webview.Settings() } {
+        Ok(settings) => {
+            // SAFETY: `settings` is the live settings object of this
+            // host's webview on the STA thread.
+            if let Err(e) = unsafe { settings.SetAreDevToolsEnabled(devtools_enabled) } {
+                logging::log(format!("devtools_setting_error={e}"));
+            } else if devtools_enabled {
+                logging::log("devtools=on");
+            }
+        }
+        Err(e) => logging::log(format!("settings_error={e}")),
+    }
+
+    // --- NavigationStarting -------------------------------------------
+    let nav_starting = NavigationStartingEventHandler::create(Box::new(
+        move |_sender: Option<ICoreWebView2>,
+              args: Option<ICoreWebView2NavigationStartingEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let uri = {
+                let mut pwstr = PWSTR::null();
+                // SAFETY: `args` is the live event-args object supplied
+                // by WebView2 for this callback; `&mut pwstr` is a valid
+                // out slot and the returned PWSTR is CoTaskMem owned,
+                // freed by `take_pwstr` below.
+                match unsafe { args.Uri(&mut pwstr) } {
+                    Ok(()) => webview2_com::take_pwstr(pwstr),
+                    Err(_) => String::new(),
+                }
+            };
+            if is_navigation_allowed(&uri) {
+                return Ok(());
+            }
+            // SAFETY: `args` is live for this callback (see above);
+            // cancelling a disallowed navigation is its purpose.
+            let _ = unsafe { args.SetCancel(true) };
+            let host = host_of(&uri);
+            logging::log(format!("nav blocked host={host} uri={uri}"));
+            let scheme = url::Url::parse(&uri)
+                .map(|u| u.scheme().to_string())
+                .unwrap_or_default();
+            if scheme == "http" || scheme == "https" {
+                open_external(&uri);
+            }
+            Ok(())
+        },
+    ));
+    let mut nav_starting_token: i64 = 0;
+    #[rustfmt::skip]
+    // SAFETY: `webview` is live on the STA thread; `nav_starting` is a
+    // valid handler object and `&mut nav_starting_token` a valid slot.
+    let nav_starting_result = unsafe {
+        webview.add_NavigationStarting(&nav_starting, &mut nav_starting_token)
+    };
+    match nav_starting_result {
+        Ok(()) => {
+            let mut guard = inner.borrow_mut();
+            guard.nav_starting_handler = nav_starting.cast::<windows::core::IUnknown>().ok();
+            guard.nav_starting_token = nav_starting_token;
+        }
+        Err(e) => logging::log(format!("nav_starting_handler_error={e}")),
+    }
+
+    // --- NavigationCompleted ------------------------------------------
+    let nav_completed_cb = on_page_loaded.clone();
+    let nav_completed = NavigationCompletedEventHandler::create(Box::new(
+        move |_sender: Option<ICoreWebView2>,
+              args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut success = BOOL(0);
+            // SAFETY: `args` is live for this callback and `&mut
+            // success` is a valid out slot.
+            let success = unsafe { args.IsSuccess(&mut success) }
+                .map(|()| success.as_bool())
+                .unwrap_or(false);
+            if success {
+                // `NavigationCompleted` args carry no URI; the current
+                // page is read from the sender's `Source` instead.
+                let source = _sender
+                    .as_ref()
+                    .map(|core| {
+                        let mut pwstr = PWSTR::null();
+                        // SAFETY: `core` is the live sender webview and
+                        // `&mut pwstr` a valid out slot; the PWSTR is
+                        // CoTaskMem owned and freed by `take_pwstr`.
+                        match unsafe { core.Source(&mut pwstr) } {
+                            Ok(()) => webview2_com::take_pwstr(pwstr),
+                            Err(_) => String::new(),
+                        }
+                    })
+                    .unwrap_or_default();
+                logging::log(format!("page_load=finished host={}", host_of(&source)));
+                nav_completed_cb();
+            } else {
+                logging::log("page_load=failed");
+            }
+            Ok(())
+        },
+    ));
+    let mut nav_completed_token: i64 = 0;
+    // SAFETY: `webview` is live on the STA thread; `nav_completed` is a
+    // valid handler object and `&mut nav_completed_token` a valid slot.
+    match unsafe { webview.add_NavigationCompleted(&nav_completed, &mut nav_completed_token) } {
+        Ok(()) => {
+            let mut guard = inner.borrow_mut();
+            guard.nav_completed_handler = nav_completed.cast::<windows::core::IUnknown>().ok();
+            guard.nav_completed_token = nav_completed_token;
+        }
+        Err(e) => logging::log(format!("nav_completed_handler_error={e}")),
+    }
+
+    // --- NewWindowRequested -------------------------------------------
+    let new_window = NewWindowRequestedEventHandler::create(Box::new(
+        move |sender: Option<ICoreWebView2>,
+              args: Option<ICoreWebView2NewWindowRequestedEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let uri = {
+                let mut pwstr = PWSTR::null();
+                // SAFETY: `args` is live for this callback; `&mut pwstr`
+                // is a valid out slot and the returned PWSTR is
+                // CoTaskMem owned, freed by `take_pwstr` below.
+                match unsafe { args.Uri(&mut pwstr) } {
+                    Ok(()) => webview2_com::take_pwstr(pwstr),
+                    Err(_) => String::new(),
+                }
+            };
+            // SAFETY: `args` is live for this callback; marking the
+            // popup handled is what stops WebView2 opening a new window.
+            let _ = unsafe { args.SetHandled(true) };
+            if is_navigation_allowed(&uri) {
+                if let Some(sender) = sender {
+                    let target = HSTRING::from(uri.as_str());
+                    // SAFETY: `sender` is the live source webview on
+                    // the STA thread and `target` outlives this call;
+                    // navigating the current webview in place keeps
+                    // OAuth popups (Google/Apple/Facebook) working.
+                    let _ = unsafe { sender.Navigate(&target) };
+                }
+            } else {
+                logging::log(format!("popup blocked host={}", host_of(&uri)));
+            }
+            Ok(())
+        },
+    ));
+    let mut new_window_token: i64 = 0;
+    // SAFETY: `webview` is live on the STA thread; `new_window` is a
+    // valid handler object and `&mut new_window_token` a valid slot.
+    match unsafe { webview.add_NewWindowRequested(&new_window, &mut new_window_token) } {
+        Ok(()) => {
+            let mut guard = inner.borrow_mut();
+            guard.new_window_handler = new_window.cast::<windows::core::IUnknown>().ok();
+            guard.new_window_token = new_window_token;
+        }
+        Err(e) => logging::log(format!("new_window_handler_error={e}")),
+    }
+
+    // --- PermissionRequested ------------------------------------------
+    let permission = PermissionRequestedEventHandler::create(Box::new(
+        move |_sender: Option<ICoreWebView2>,
+              args: Option<ICoreWebView2PermissionRequestedEventArgs>| {
+            if let Some(args) = args {
+                // SAFETY: `args` is live for this callback; denying the
+                // permission is the documented use of `SetState`.
+                let _ = unsafe { args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY) };
+            }
+            Ok(())
+        },
+    ));
+    let mut permission_token: i64 = 0;
+    // SAFETY: `webview` is live on the STA thread; `permission` is a
+    // valid handler object and `&mut permission_token` a valid slot.
+    match unsafe { webview.add_PermissionRequested(&permission, &mut permission_token) } {
+        Ok(()) => {
+            let mut guard = inner.borrow_mut();
+            guard.permission_handler = permission.cast::<windows::core::IUnknown>().ok();
+            guard.permission_token = permission_token;
+        }
+        Err(e) => logging::log(format!("permission_handler_error={e}")),
+    }
+
+    // --- DownloadStarting (on ICoreWebView2_4) -------------------------
+    let download = DownloadStartingEventHandler::create(Box::new(
+        move |_sender: Option<ICoreWebView2>,
+              args: Option<ICoreWebView2DownloadStartingEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            // SAFETY: `args` is live for this callback; cancelling the
+            // download is the documented use of `SetCancel`.
+            let _ = unsafe { args.SetCancel(true) };
+            // `DownloadStarting` args have no `Uri()`; the URI lives on
+            // the download operation.
+            // SAFETY: `args` is live for this callback and returns a
+            // borrowed operation owned by the args object.
+            let host = match unsafe { args.DownloadOperation() } {
+                Ok(operation) => {
+                    let mut pwstr = PWSTR::null();
+                    // SAFETY: `operation` is live for this callback and
+                    // `&mut pwstr` a valid out slot; the PWSTR is
+                    // CoTaskMem owned and freed by `take_pwstr` below.
+                    match unsafe { operation.Uri(&mut pwstr) } {
+                        Ok(()) => host_of(&webview2_com::take_pwstr(pwstr)),
+                        Err(_) => "unknown".to_string(),
+                    }
+                }
+                Err(_) => "unknown".to_string(),
+            };
+            logging::log(format!("download blocked host={host}"));
+            Ok(())
+        },
+    ));
+    let mut download_token: i64 = 0;
+    match webview.cast::<ICoreWebView2_4>() {
+        Ok(core4) => {
+            // SAFETY: `core4` is a live `ICoreWebView2_4` cast from
+            // this host's webview; `download` is a valid handler and
+            // `&mut download_token` a valid slot.
+            match unsafe { core4.add_DownloadStarting(&download, &mut download_token) } {
+                Ok(()) => {
+                    let mut guard = inner.borrow_mut();
+                    guard.download_handler = download.cast::<windows::core::IUnknown>().ok();
+                    guard.download_token = download_token;
+                }
+                Err(e) => logging::log(format!("download_handler_error={e}")),
+            }
+        }
+        Err(e) => logging::log(format!("download_handler_cast_error={e}")),
+    }
+
+    // --- ProcessFailed -------------------------------------------------
+    let pf_inner = inner.clone();
+    let process_failed = ProcessFailedEventHandler::create(Box::new(
+        move |_sender: Option<ICoreWebView2>, args: Option<ICoreWebView2ProcessFailedEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
+            // SAFETY: `args` is live for this callback and `&mut kind`
+            // is a valid out slot.
+            let kind = unsafe { args.ProcessFailedKind(&mut kind) }
+                .map(|()| kind)
+                .unwrap_or(COREWEBVIEW2_PROCESS_FAILED_KIND(0));
+            logging::log(format!("process_failed kind={kind:?}"));
+            let browser_exited = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+            if browser_exited {
+                logging::log(
+                    "process_failed_recovery=recreate_environment (browser process exited; controller-only recreate would use a dead environment)",
+                );
+            }
+            // Recovery: `BrowserProcessExited` invalidates the environment
+            // itself (per Microsoft Learn: "The WebView automatically moves
+            // to the Closed state. The app has to recreate a new WebView" —
+            // via a new environment), so recreate the ENVIRONMENT with a
+            // bounded retry/backoff. Other kinds (render process etc.)
+            // keep the uniform controller recreate on the live environment.
+            // Borrow discipline: take the old controller out and drop the
+            // borrow before calling `Close`/recreating.
+            let (old_controller, env_folder, env_options) = {
+                let mut guard = pf_inner.borrow_mut();
+                let old = guard.controller.take();
+                guard.webview = None;
+                if browser_exited {
+                    // Dead environment: drop it before recreating.
+                    guard.env = None;
+                }
+                let folder = guard.env_folder.clone();
+                let options = guard.env_options.clone();
+                // The old controller/webview are being torn down: drop the
+                // stored handler objects/tokens too, so registration state
+                // never points at a dead webview. Fresh handlers are
+                // registered by `on_webview_ready` for the replacement.
+                guard.nav_starting_handler = None;
+                guard.nav_starting_token = 0;
+                guard.nav_completed_handler = None;
+                guard.nav_completed_token = 0;
+                guard.new_window_handler = None;
+                guard.new_window_token = 0;
+                guard.permission_handler = None;
+                guard.permission_token = 0;
+                guard.download_handler = None;
+                guard.download_token = 0;
+                guard.audio_handler = None;
+                guard.audio_token = 0;
+                (old, folder, options)
+            };
+            if let Some(old) = old_controller {
+                // SAFETY: `old` is this host's live controller taken
+                // out of `HostInner` above; closing it releases the
+                // dead webview before recreation.
+                let _ = unsafe { old.Close() };
+            }
+            if browser_exited {
+                // Recreate the ENVIRONMENT (bounded retry + backoff via
+                // `schedule_env_recreate_attempt`); its completion handler
+                // then creates the controller. A synchronous failure here
+                // feeds the same bounded schedule.
+                let folder_h = HSTRING::from(env_folder.as_os_str());
+                match create_environment(pf_inner.clone(), &folder_h, &env_options) {
+                    Ok(()) => {
+                        logging::log("process_failed_recovery=env_recreate_requested");
+                    }
+                    Err(e) => {
+                        logging::log(format!(
+                            "process_failed_recovery=env_recreate_call_failed code={:#x}",
+                            e.code().0
+                        ));
+                        schedule_env_recreate_attempt(&pf_inner, "browser_process_exited");
+                    }
+                }
+            } else {
+                create_controller(pf_inner.clone());
+            }
+            Ok(())
+        },
+    ));
+    let mut process_failed_token: i64 = 0;
+    // SAFETY: `webview` is live on the STA thread; `process_failed` is
+    // a valid handler object and `&mut process_failed_token` a valid slot.
+    match unsafe { webview.add_ProcessFailed(&process_failed, &mut process_failed_token) } {
+        Ok(()) => {
+            let mut guard = inner.borrow_mut();
+            guard.process_failed_handler = process_failed.cast::<windows::core::IUnknown>().ok();
+            guard.process_failed_token = process_failed_token;
+        }
+        Err(e) => logging::log(format!("process_failed_handler_error={e}")),
+    }
+
+    // --- Audio watch (on ICoreWebView2_8) ------------------------------
+    let audio_cb = on_audio_changed.clone();
+    let audio = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(
+        move |sender: Option<ICoreWebView2>, _args: Option<windows::core::IUnknown>| {
+            let Some(sender) = sender else {
+                return Ok(());
+            };
+            let Ok(core8) = sender.cast::<ICoreWebView2_8>() else {
+                return Ok(());
+            };
+            let mut playing = BOOL(0);
+            // SAFETY: `core8` is a live `ICoreWebView2_8` cast from the
+            // event sender on the STA thread and `&mut playing` is a
+            // valid out slot.
+            let playing = unsafe { core8.IsDocumentPlayingAudio(&mut playing) }
+                .map(|()| playing.as_bool())
+                .unwrap_or(false);
+            audio_cb(playing);
+            Ok(())
+        },
+    ));
+    let mut audio_token: i64 = 0;
+    match webview.cast::<ICoreWebView2_8>() {
+        Ok(core8) => {
+            // SAFETY: `core8` is a live `ICoreWebView2_8` cast from
+            // this host's webview; `audio` is a valid handler and
+            // `&mut audio_token` a valid slot.
+            match unsafe { core8.add_IsDocumentPlayingAudioChanged(&audio, &mut audio_token) } {
+                Ok(()) => {
+                    {
+                        let mut guard = inner.borrow_mut();
+                        guard.audio_handler = audio.cast::<windows::core::IUnknown>().ok();
+                        guard.audio_token = audio_token;
+                    }
+                    // Initial read so the tray/media state starts correct.
+                    let mut playing = BOOL(0);
+                    // SAFETY: `core8` is live on the STA thread and
+                    // `&mut playing` is a valid out slot.
+                    if unsafe { core8.IsDocumentPlayingAudio(&mut playing) }.is_ok() {
+                        on_audio_changed(playing.as_bool());
+                    }
+                    logging::log(format!("audio_watch_ready token={audio_token}"));
+                }
+                Err(e) => logging::log(format!("audio_handler_error={e}")),
+            }
+        }
+        Err(e) => logging::log(format!("audio_handler_cast_error={e}")),
+    }
+
+    // --- uBlock: log-and-continue on any failure -----------------------
+    if let Err(e) = crate::extensions::install_pinned_ublock(&webview) {
+        logging::log(format!("ublock_install_error={e}"));
+    }
+
+    // --- Cosmetic init script (scoped to the player page) --------------
+    // Hides only Spotify's own Premium upsell chrome (top-nav buttons +
+    // the offer dialog's close affordance via CSS on known selectors from
+    // the pre-migration app). Playback/DRM/audio paths are untouched.
+    // SAFETY: `webview` is live on the STA thread and `script` outlives
+    // this synchronous call, which copies the string.
+    if let Err(e) = unsafe {
+        webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(HIDE_UPSELLS_JS), None)
+    } {
+        logging::log(format!("init_script_error={e}"));
+    }
+
+    let target = HSTRING::from(start_url.as_str());
+    // SAFETY: `webview` is live on the STA thread and `target` outlives
+    // this call; handlers above are registered before navigating.
+    if let Err(e) = unsafe { webview.Navigate(&target) } {
+        logging::log(format!("navigate_error={e}"));
+    }
+    logging::log("main_webview_ready");
+}
+
+/// Opens `uri` in the user's default browser. Best-effort: failures
+/// are logged, never fatal.
+fn open_external(uri: &str) {
+    let target = HSTRING::from(uri);
+    // SAFETY: `None` hwnd means no parent window; `w!("open")` is a
+    // static null-terminated literal; `target` outlives the call and
+    // the null params are valid "absent" values for ShellExecuteW.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            &target,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // `HINSTANCE` values <= 32 are errors per ShellExecuteW docs.
+    if (result.0 as isize) <= 32 {
+        logging::log(format!("shell_execute_failed code={}", result.0 as isize));
+    }
+}
+
+fn host_of(uri: &str) -> String {
+    match url::Url::parse(uri) {
+        Ok(parsed) => parsed
+            .host_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| "unknown".to_string()),
+        Err(_) => "unknown".to_string(),
+    }
+}
+
+/// Navigation allowlist: `https` on a known host, any
+/// `chrome-extension` URL (the pinned uBlock Origin Lite), or
+/// `about:blank`. `www.google.com` is included for OAuth redirect
+/// chains; `accounts.google.com` is the real login host.
+pub fn is_navigation_allowed(url: &str) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() == "chrome-extension" {
+        return true;
+    }
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    match parsed.host_str() {
+        Some(host) => ALLOWED_HOSTS.contains(&host),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_navigation_allowed;
+
+    #[test]
+    fn spotify_https_allowed() {
+        assert!(is_navigation_allowed("https://open.spotify.com/"));
+        assert!(is_navigation_allowed("https://accounts.spotify.com/login"));
+        assert!(is_navigation_allowed("https://www.spotify.com/"));
+        assert!(is_navigation_allowed("https://spotify.com/"));
+    }
+
+    #[test]
+    fn oauth_hosts_allowed() {
+        assert!(is_navigation_allowed("https://accounts.google.com/"));
+        assert!(is_navigation_allowed("https://www.google.com/"));
+        assert!(is_navigation_allowed("https://appleid.apple.com/"));
+        assert!(is_navigation_allowed("https://www.facebook.com/"));
+        assert!(is_navigation_allowed("https://m.facebook.com/"));
+        assert!(is_navigation_allowed("https://web.facebook.com/"));
+        assert!(is_navigation_allowed("https://graph.facebook.com/"));
+    }
+
+    #[test]
+    fn cloudflare_challenge_allowed() {
+        assert!(is_navigation_allowed("https://challenges.cloudflare.com/"));
+    }
+
+    #[test]
+    fn evil_host_blocked() {
+        assert!(!is_navigation_allowed("https://evil.com/"));
+        assert!(!is_navigation_allowed("https://open.spotify.com.evil.com/"));
+    }
+
+    #[test]
+    fn http_blocked() {
+        assert!(!is_navigation_allowed("http://open.spotify.com/"));
+    }
+
+    #[test]
+    fn extension_allowed() {
+        assert!(is_navigation_allowed("chrome-extension://x"));
+        assert!(is_navigation_allowed(
+            "chrome-extension://cjpalhdlnbpafiamejdnhcphjbkeiagm/"
+        ));
+    }
+
+    #[test]
+    fn about_blank_allowed() {
+        assert!(is_navigation_allowed("about:blank"));
+    }
+
+    #[test]
+    fn garbage_blocked() {
+        assert!(!is_navigation_allowed("garbage"));
+        assert!(!is_navigation_allowed(""));
+        assert!(!is_navigation_allowed("not a url"));
+    }
+}

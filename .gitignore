@@ -46,3 +46,10 @@ desktop.ini
 # fetches and verifies them at build time.
 app/extensions/
 app/installer/ublock-payload/
+
+# Local OpenCode/agent setup (machine-local; do not commit unless asked)
+.opencode/
+.agents/
+AGENTS.md
+AGENTS.txt
+skills-lock.json
