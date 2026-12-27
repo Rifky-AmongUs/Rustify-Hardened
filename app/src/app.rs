@@ -497,6 +497,12 @@ pub fn run() -> i32 {
     }
 
     window.show();
+    // Black-first-paint fix (other half): if the async controller already
+    // completed before the window was shown, its initial bounds/visibility
+    // predate the show. Re-assert from a fresh client-rect read now that
+    // the window is visible; no-op when the controller isn't ready yet
+    // (on_webview_ready asserts instead when it completes).
+    core.with_webview(|host| host.assert_visible_bounds());
     let (width, height) = window.client_size();
     logging::log(format!("window_ready client={width}x{height}"));
     logging::log("window_icon=embedded (rustify.ico via IDI_ICON1; tray uses same resource)");

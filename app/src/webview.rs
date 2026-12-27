@@ -26,6 +26,9 @@ use webview2_com::{
 use windows::core::{Interface as _, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, IsWindowVisible as IsWindowVisibleWin32,
+};
 use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOW, SW_SHOWNORMAL};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -148,6 +151,51 @@ pub struct WebViewHost {
 }
 
 impl WebViewHost {
+    /// Re-assert visibility + bounds from a fresh `GetClientRect` read.
+    /// Called when this window becomes visible (startup if the controller
+    /// already exists, `Restore`, and after navigation starts) because a
+    /// controller created while the window was still hidden can otherwise
+    /// sit at 0/1x1 bounds and never produce a first presented frame
+    /// (intermittent black first paint on rapid relaunches).
+    pub fn assert_visible_bounds(&self) {
+        let (hwnd, controller) = {
+            let guard = self.inner.borrow();
+            (guard.hwnd, guard.controller.clone())
+        };
+        let Some(controller) = controller else {
+            return;
+        };
+        // SAFETY: `controller` is this host's live controller on the STA
+        // thread; `visible` is a plain bool result of a query on the
+        // caller-owned main window handle.
+        let visible = unsafe { IsWindowVisibleWin32(hwnd).as_bool() };
+        if visible {
+            // SAFETY: live controller on the STA thread (see above).
+            if let Err(e) = unsafe { controller.SetIsVisible(true) } {
+                logging::log(format!("set_is_visible_error={e}"));
+            }
+        }
+        let mut rect = RECT::default();
+        // SAFETY: `hwnd` is this host's stored main window; `&mut rect` is
+        // a valid exclusive out-pointer for the synchronous call.
+        let fetched = unsafe { GetClientRect(hwnd, &mut rect) };
+        if fetched.is_err() {
+            return;
+        }
+        let width = (rect.right - rect.left).max(1);
+        let height = (rect.bottom - rect.top).max(1);
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
+        // SAFETY: live controller on the STA thread; `bounds` is a plain value.
+        if let Err(e) = unsafe { controller.SetBounds(bounds) } {
+            logging::log(format!("set_bounds_error={e}"));
+        }
+    }
+
     pub fn new(hwnd: HWND, config: WebViewConfig) -> windows::core::Result<Self> {
         let inner = Rc::new(RefCell::new(HostInner {
             hwnd,
@@ -892,6 +940,40 @@ fn on_webview_ready(
         webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(HIDE_UPSELLS_JS), None)
     } {
         logging::log(format!("init_script_error={e}"));
+    }
+
+    // Fresh-bounds + visibility assert (black-first-paint fix): if the
+    // window is already visible when the controller completes, re-read the
+    // client rect and present explicitly; the startup `initial_bounds`
+    // may predate `window.show()` (or be 1x1 if the pre-show read failed).
+    {
+        let (hwnd, controller) = {
+            let guard = inner.borrow();
+            (guard.hwnd, guard.controller.clone())
+        };
+        if let Some(controller) = controller {
+            // SAFETY: live controller on the STA thread; `hwnd` is this
+            // host's stored main window.
+            let visible = unsafe { IsWindowVisibleWin32(hwnd).as_bool() };
+            if visible {
+                // SAFETY: live controller on the STA thread.
+                let _ = unsafe { controller.SetIsVisible(true) };
+                let mut rect = RECT::default();
+                // SAFETY: `hwnd` is this host's stored main window;
+                // `&mut rect` is a valid exclusive out-pointer.
+                if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
+                    let bounds = RECT {
+                        left: 0,
+                        top: 0,
+                        right: (rect.right - rect.left).max(1),
+                        bottom: (rect.bottom - rect.top).max(1),
+                    };
+                    // SAFETY: live controller on the STA thread; plain value.
+                    let _ = unsafe { controller.SetBounds(bounds) };
+                }
+                logging::log("first_paint_asserted");
+            }
+        }
     }
 
     let target = HSTRING::from(start_url.as_str());
