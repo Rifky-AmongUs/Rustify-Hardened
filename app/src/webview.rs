@@ -41,8 +41,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 
 use crate::logging;
 
-pub const BROWSER_ARGUMENTS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required";
+pub const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI \
+    --autoplay-policy=no-user-gesture-required --enable-low-end-device-mode";
 pub const START_URL: &str = "https://open.spotify.com/";
 
 /// Scoped cosmetic script (ported from the pre-migration app): hides
