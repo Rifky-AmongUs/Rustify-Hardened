@@ -94,6 +94,17 @@ The measurements below are from an installed **Rustify v0.4.0** build on a Windo
 - **PSS** (Proportional Set Size) apportions shared pages across the processes that use them, so it sits above private working set.
 - Task Manager sums each process's total working set and counts shared WebView2/Chromium pages once per process, inflating the total (expect roughly 350–400 MB there while playing). That sum is not used here; the figures above are per-process private measurements added across the tree.
 
+<details>
+  <summary><strong>Benchmark details — Private commit (PrivateUsage)</strong></summary>
+  <p>Committed private memory (reserved, not resident RAM). Shown for reproducibility against the measurement harness (<code>bench/measure/tree-metrics.ps1</code>, <code>private_commit_mb</code>); <strong>do not read this as RAM usage</strong> — the table above reports actual resident memory.</p>
+
+  | State (v0.4.0) | Processes | Private commit |
+  |---|---:|---:|
+  | Playing, foreground | 9 | 505.6 MB |
+  | Playing, hidden to tray (post-park) | 10 | 518.6 MB |
+  | Paused, foreground (post-pause) | 10 | 544.9 MB |
+</details>
+
 ### What the measurements show
 
 - The WebView2 renderer processes account for most of the footprint. The main renderer was measured at approximately 180–207 MB private working set; the `rustify.exe` host itself was approximately 2.1 MB.
