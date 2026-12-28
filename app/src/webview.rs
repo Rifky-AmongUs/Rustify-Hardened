@@ -65,7 +65,8 @@ const HIDE_UPSELLS_JS: &str = r#"
   if (location.hostname !== 'open.spotify.com') return;
   var css = '[data-testid="global-nav-bar"] button[data-testid="upgrade-button"],' +
             'a[href="/download"],' +
-            'a[role="menuitem"][href="https://spotify.com/download"]{display:none !important}';
+            'a[role="menuitem"][href="https://spotify.com/download"],' +
+            'a[role="menuitem"][href*="/premium/?ref=web_loggedin_upgrade_menu"]{display:none !important}';
   function apply() {
     if (!document.head) return;
     if (document.getElementById('rustify-hide-upsells')) return;
