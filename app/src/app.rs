@@ -212,6 +212,9 @@ impl Core {
     /// `put_IsVisible(TRUE)` -> show), via the restore message or
     /// `WM_SHOWWINDOW`. Idempotent when already visible: policy only wakes
     /// when parked, and the COM sequence is harmless to repeat.
+    /// Minimized windows need `SW_RESTORE` (`SW_SHOW` alone does not
+    /// un-minimize) — e.g. after taskbar minimize or a future minimize
+    /// command; this pre-dates Task 2 and is fixed independently.
     fn restore(&self) {
         let hwnd = self.hwnd();
         let action = self.policy.borrow_mut().on_shown(Instant::now());
@@ -220,7 +223,12 @@ impl Core {
         if self.with_webview(|host| host.restore(hwnd)).is_none() {
             // SAFETY: same main-window invariant as the hide fallback.
             unsafe {
-                let _ = ShowWindow(hwnd, SW_SHOW);
+                use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE};
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                }
             }
         }
         self.rearm_timer();

@@ -29,7 +29,9 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, IsWindowVisible as IsWindowVisibleWin32,
 };
-use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOW, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    IsIconic, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
@@ -334,9 +336,15 @@ impl WebViewHost {
             }
         }
         // SAFETY: `hwnd` is the caller-owned main window handle on the
-        // STA thread; showing it has no other precondition.
+        // STA thread; showing it has no other precondition. Minimized
+        // windows need `SW_RESTORE` (`SW_SHOW` alone does not
+        // un-minimize) — pre-existing bug, fixed here and in `app.rs`.
         unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
         }
     }
 
