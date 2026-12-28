@@ -13,17 +13,17 @@ Accepted:
 
 Not accepted:
 
-- Ad blocking, skipping, muting, request filtering, DNS/proxy filtering, or any change that alters ad delivery in the default build. The isolated `ublock` feature and its experimental release are the only exception; do not make it the default.
+- Ad blocking, skipping, muting, request filtering, DNS/proxy filtering, or any change that alters ad delivery in the default build beyond the bundled, pinned uBlock Origin Lite (default-on; see `app/src/extensions.rs`). Audio-ad skipping/muting remains out of scope.
 - DRM circumvention, audio extraction, re-streaming, or alternate audio sources.
 - Credential or token extraction, session scraping, or undocumented Spotify APIs.
-- General page injection, extensions, or modified Spotify clients outside the disclosed uBOL experiment. The default build ships exactly one scoped cosmetic rule: a stylesheet that hides the `Explore Premium` button and `Install App` link in the nav bar. Expanding that rule, injecting into the player, or touching playback, ads, DRM, or network traffic in the default build is out of scope.
+- General page injection, arbitrary extension loading, or modified Spotify clients outside the disclosed, pinned uBOL bundle. The default build ships exactly one scoped cosmetic stylesheet (hides the Premium upsell / download prompts in the nav bar, plus the Task-2 custom-caption drag surface and buttons on `open.spotify.com` only). Expanding that rule beyond its scoped selectors, injecting into playback/DRM paths, or touching ads/network traffic in the default build is out of scope.
 - Security weakening, such as disabling site isolation or the GPU process, to win a benchmark.
 
-Benchmark-only flags and the `ublock` feature may exist in the tree when they are clearly opt-in, off by default, and documented as outside the measured configuration. The `--hide-upsells` and `--custom-chrome` flags in `bench/wryhost` are examples; the default app in `app/` uses the same chrome and a scoped upsell rule as product defaults. The experimental uBOL installer is a separate pre-release and is not the default download.
+Benchmark-only code (`bench/`, the `bench` feature: CDP port + `--url` for the soak harness) must stay clearly separated from the measured default build: debug-only, off in release, never shipped in the installer. The `ublock` feature is **default-on** and pinned (hash-verified payload, manifest-version checked at runtime; no CLI/env override) — it is part of the measured configuration, not an opt-in experiment. The `--hide-upsells` / `--custom-chrome` flags in `bench/wryhost` are historical bench-only examples.
 
 ## Before opening a pull request
 
-1. Build the affected crate on Windows with the MSVC toolchain. The default shell is `app/Cargo.toml`; build it with `cargo build --release --manifest-path app/Cargo.toml`. The experimental uBOL variant adds `--features ublock`.
+1. Build the affected crate on Windows with the MSVC toolchain. The default shell is `app/Cargo.toml`; build it with `cargo build --release --target x86_64-pc-windows-msvc --manifest-path app/Cargo.toml` (uBOL is a default feature — no `--features ublock` needed). Release builds must keep CDP/DevTools off.
 2. If the change touches the shell or the memory policy, run the relevant harness in `bench/measure/` and include before/after numbers.
 3. Keep the measured build free of the benchmark-only flags unless the test is explicitly about them.
 4. Update the relevant document in `docs/` if a measured claim changes.
