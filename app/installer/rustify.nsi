@@ -1,4 +1,4 @@
-; Rustify per-user installer.
+﻿; Rustify per-user installer.
 ; Build from this directory: makensis rustify.nsi
 ; The output is written to ..\dist\.
 
@@ -11,7 +11,7 @@ SetCompressorDictSize 64
 !include "FileFunc.nsh"
 
 !define APP_NAME "Rustify"
-!define APP_VERSION "0.3.0"
+!define APP_VERSION "0.4.0"
 !define APP_PUBLISHER "Rustify contributors"
 !define APP_EXE "rustify.exe"
 !define APP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustify"
@@ -24,12 +24,12 @@ InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 InstallDirRegKey HKCU "Software\${APP_NAME}" "InstallDir"
 RequestExecutionLevel user
 
-VIProductVersion "0.3.0.0"
+VIProductVersion "0.4.0.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APP_NAME} installer"
-VIAddVersionKey "FileVersion" "0.3.0.0"
+VIAddVersionKey "FileVersion" "0.4.0.0"
 VIAddVersionKey "LegalCopyright" "MIT (Rustify); GPL-3.0 (uBlock Origin Lite)"
 
 !define MUI_ICON "..\assets\rustify.ico"
@@ -65,7 +65,8 @@ Section "Rustify" SecMain
   Abort
 
   install:
-  File "..\target\release\${APP_EXE}"
+  ; Built with: cargo build --release --target x86_64-pc-windows-msvc
+  File "..\target\x86_64-pc-windows-msvc\release\${APP_EXE}"
   File "/oname=LICENSE.txt" "..\..\LICENSE"
 
   SetOutPath "$INSTDIR\extensions\ublock"

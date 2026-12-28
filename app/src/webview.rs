@@ -876,9 +876,9 @@ fn on_webview_ready(
                         Ok(()) => webview2_com::take_pwstr(src_pw),
                         Err(_) => String::new(),
                     };
-                    if source != "https://open.spotify.com"
-                        && source != "https://open.spotify.com/"
-                    {
+                    // Origin check: scheme+host (Source includes path).
+                    // See `is_shell_message_source_allowed`.
+                    if !is_shell_message_source_allowed(&source) {
                         logging::log(format!("shell_msg_rejected source={source}"));
                         return Ok(());
                     }
@@ -1288,6 +1288,23 @@ fn host_of(uri: &str) -> String {
     }
 }
 
+/// Custom-caption message origin check: `https` + exact host
+/// `open.spotify.com` (any path — WebMessageReceived Source is the full
+/// page URL, e.g. `/playlist/...`). No userinfo, no explicit port.
+/// Regression: exact-string match on the bare origin rejected every
+/// sub-page, so Min/Max did nothing without a second click that landed
+/// on the root document and Close never fired.
+pub fn is_shell_message_source_allowed(source: &str) -> bool {
+    url::Url::parse(source)
+        .map(|u| {
+            u.scheme() == "https"
+                && u.host_str() == Some("open.spotify.com")
+                && u.username().is_empty()
+                && u.port().is_none()
+        })
+        .unwrap_or(false)
+}
+
 /// Navigation allowlist: `https` on a known host, any
 /// `chrome-extension` URL (the pinned uBlock Origin Lite), or
 /// `about:blank`. `www.google.com` is included for OAuth redirect
@@ -1313,7 +1330,7 @@ pub fn is_navigation_allowed(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_navigation_allowed;
+    use super::{is_navigation_allowed, is_shell_message_source_allowed};
 
     #[test]
     fn spotify_https_allowed() {
@@ -1361,6 +1378,44 @@ mod tests {
     #[test]
     fn about_blank_allowed() {
         assert!(is_navigation_allowed("about:blank"));
+    }
+
+    #[test]
+    fn shell_source_subpages_allowed() {
+        // Regression: caption buttons on any Spotify sub-page must pass
+        // (Source is the full URL incl. path). Root still passes.
+        assert!(is_shell_message_source_allowed("https://open.spotify.com/"));
+        assert!(is_shell_message_source_allowed(
+            "https://open.spotify.com/playlist/1VdvsYVIwWL6PSj0SljagC"
+        ));
+        assert!(is_shell_message_source_allowed(
+            "https://open.spotify.com/artist/xyz?si=abc#frag"
+        ));
+        assert!(is_shell_message_source_allowed(
+            "https://open.spotify.com/search?q=drake"
+        ));
+    }
+
+    #[test]
+    fn shell_source_evil_blocked() {
+        assert!(!is_shell_message_source_allowed(
+            "https://evil.com/playlist/x"
+        ));
+        assert!(!is_shell_message_source_allowed(
+            "https://open.spotify.com.evil.com/"
+        ));
+        assert!(!is_shell_message_source_allowed("http://open.spotify.com/"));
+        assert!(!is_shell_message_source_allowed(
+            "https://accounts.spotify.com/"
+        ));
+        assert!(!is_shell_message_source_allowed(
+            "https://user@open.spotify.com/"
+        ));
+        assert!(!is_shell_message_source_allowed(
+            "https://open.spotify.com:8443/"
+        ));
+        assert!(!is_shell_message_source_allowed(""));
+        assert!(!is_shell_message_source_allowed("garbage"));
     }
 
     #[test]

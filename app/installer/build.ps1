@@ -1,4 +1,4 @@
-param(
+﻿param(
   [switch]$SkipBuild,
   [switch]$SkipUblockFetch,
   [string]$Makensis = ""
@@ -19,7 +19,9 @@ if (-not $SkipBuild) {
     # Cargo writes progress to stderr; Windows PowerShell 5.1 turns that into a
     # terminating error under ErrorActionPreference=Stop even on success.
     $ErrorActionPreference = "Continue"
-    cargo build --release --features ublock
+    # --target is required: the app is MSVC-only (windows + webview2-com
+    # static loader). uBOL is a default feature, so no --features flag.
+    cargo build --release --target x86_64-pc-windows-msvc
     $buildExit = $LASTEXITCODE
     $ErrorActionPreference = "Stop"
     if ($buildExit -ne 0) { throw "cargo build failed with exit code $buildExit" }
@@ -29,8 +31,8 @@ if (-not $SkipBuild) {
   }
 }
 
-$exe = Join-Path $appDir "target\release\rustify.exe"
-if (-not (Test-Path $exe)) { throw "missing $exe" }
+$exe = Join-Path $appDir "target\x86_64-pc-windows-msvc\release\rustify.exe"
+if (-not (Test-Path $exe)) { throw "missing $exe (build with --target x86_64-pc-windows-msvc first)" }
 
 if (-not $Makensis) {
   $candidates = @(@(
@@ -51,7 +53,7 @@ if (-not $Makensis -or -not (Test-Path $Makensis)) {
 }
 
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-$setup = Join-Path $distDir "Rustify-0.3.0-x64-setup.exe"
+$setup = Join-Path $distDir "Rustify-0.4.0-x64-setup.exe"
 if (Test-Path $setup) { Remove-Item $setup -Force }
 
 Push-Location (Join-Path $appDir "installer")
