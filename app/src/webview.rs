@@ -33,13 +33,15 @@ use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOW, SW_S
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
+    ICoreWebView2Controller2, ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
     ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationStartingEventArgs,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
-    ICoreWebView2ProcessFailedEventArgs, ICoreWebView2_19, ICoreWebView2_4, ICoreWebView2_8,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    ICoreWebView2ProcessFailedEventArgs, ICoreWebView2Settings, ICoreWebView2Settings2,
+    ICoreWebView2Settings3, ICoreWebView2Settings5, ICoreWebView2Settings6, ICoreWebView2_19,
+    ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_COLOR, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
 };
 
 use crate::logging;
@@ -49,14 +51,21 @@ pub const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,Back
 pub const START_URL: &str = "https://open.spotify.com/";
 
 /// Scoped cosmetic script (ported from the pre-migration app): hides
-/// Spotify's top-nav Premium upsell buttons and the Premium offer dialog.
-/// Selectors are Spotify's own `data-testid`s; playback, DRM and audio
-/// paths are untouched. Registered via
-/// `AddScriptToExecuteOnDocumentCreated` so it applies on every document.
+/// Spotify's top-nav Premium upsell buttons and download/install prompts.
+/// Selectors are Spotify's own `data-testid`s / stable hrefs (no generated
+/// class names, no universal rules, no observers); playback, DRM and audio
+/// paths are untouched, and the cookie banner / legal / privacy links are
+/// deliberately NOT hidden. Registered via
+/// `AddScriptToExecuteOnDocumentCreated` so it applies on every document;
+/// the CSS itself is scoped to `open.spotify.com` at runtime below.
 const HIDE_UPSELLS_JS: &str = r#"
 (function () {
+  // Desktop-app polish stylesheet: only on the player origin. OAuth
+  // (accounts.*) and other allowed origins are untouched.
+  if (location.hostname !== 'open.spotify.com') return;
   var css = '[data-testid="global-nav-bar"] button[data-testid="upgrade-button"],' +
-            '[data-testid="global-nav-bar"] a[href="/download"]{display:none !important}';
+            'a[href="/download"],' +
+            'a[role="menuitem"][href="https://spotify.com/download"]{display:none !important}';
   function apply() {
     if (!document.head) return;
     if (document.getElementById('rustify-hide-upsells')) return;
@@ -523,6 +532,69 @@ fn create_controller(inner: Rc<RefCell<HostInner>>) {
     }
 }
 
+/// Apply desktop-app WebView2 settings (all best-effort, each logged on
+/// failure so a missing interface version degrades gracefully):
+/// - Status bar OFF (link preview), zoom control OFF, pinch zoom OFF,
+///   swipe navigation OFF, browser accelerator keys OFF (F5/Ctrl+F/Ctrl+P
+///   etc. belong to the browser, not the app).
+/// - DevTools per config (debug/bench on, release off — locked decision).
+/// - Default context menus intentionally LEFT ENABLED: disabling them
+///   also kills the browser-provided Copy/Paste/Cut shortcuts (WebView2
+///   has no built-in clipboard accelerators), which are required desktop
+///   behavior. Spotify's own right-click menus are HTML and unaffected
+///   either way; the default browser menu only appears on non-Spotify
+///   surfaces (and provides copy/paste there).
+fn apply_desktop_settings(settings: &ICoreWebView2Settings, devtools_enabled: bool) {
+    // SAFETY: `settings` is the live settings object of this host's webview
+    // on the STA thread for the duration of this call.
+    unsafe {
+        match settings.SetAreDevToolsEnabled(devtools_enabled) {
+            Ok(()) => {
+                if devtools_enabled {
+                    logging::log("devtools=on");
+                }
+            }
+            Err(e) => logging::log(format!("devtools_setting_error={e}")),
+        }
+        if let Err(e) = settings.SetIsStatusBarEnabled(false) {
+            logging::log(format!("statusbar_setting_error={e}"));
+        }
+        if let Err(e) = settings.SetIsZoomControlEnabled(false) {
+            logging::log(format!("zoom_setting_error={e}"));
+        }
+        // Deliberately NOT calling SetAreDefaultContextMenusEnabled(false):
+        // see function docs (clipboard shortcuts depend on it).
+    }
+    // Settings3: browser accelerator keys (F5 reload, Ctrl+F find, Ctrl+P print).
+    if let Ok(s3) = settings.cast::<ICoreWebView2Settings3>() {
+        // SAFETY: live settings3 cast on the STA thread.
+        unsafe {
+            if let Err(e) = s3.SetAreBrowserAcceleratorKeysEnabled(false) {
+                logging::log(format!("accelerator_keys_setting_error={e}"));
+            }
+        }
+    }
+    // Settings5: pinch zoom.
+    if let Ok(s5) = settings.cast::<ICoreWebView2Settings5>() {
+        // SAFETY: live settings5 cast on the STA thread.
+        unsafe {
+            if let Err(e) = s5.SetIsPinchZoomEnabled(false) {
+                logging::log(format!("pinch_zoom_setting_error={e}"));
+            }
+        }
+    }
+    // Settings6: swipe navigation.
+    if let Ok(s6) = settings.cast::<ICoreWebView2Settings6>() {
+        // SAFETY: live settings6 cast on the STA thread.
+        unsafe {
+            if let Err(e) = s6.SetIsSwipeNavigationEnabled(false) {
+                logging::log(format!("swipe_nav_setting_error={e}"));
+            }
+        }
+    }
+    let _ = settings.cast::<ICoreWebView2Settings2>();
+}
+
 /// Wires the freshly created core webview: stores it, applies
 /// settings, registers every event handler before navigating.
 fn on_webview_ready(
@@ -546,15 +618,30 @@ fn on_webview_ready(
     // owned by the webview.
     match unsafe { webview.Settings() } {
         Ok(settings) => {
-            // SAFETY: `settings` is the live settings object of this
-            // host's webview on the STA thread.
-            if let Err(e) = unsafe { settings.SetAreDevToolsEnabled(devtools_enabled) } {
-                logging::log(format!("devtools_setting_error={e}"));
-            } else if devtools_enabled {
-                logging::log("devtools=on");
-            }
+            apply_desktop_settings(&settings, devtools_enabled);
         }
         Err(e) => logging::log(format!("settings_error={e}")),
+    }
+
+    // Default background #121212 (matches Spotify dark theme; avoids a
+    // white flash before first paint). Controller2 cast is best-effort.
+    if let Some(controller) = inner.borrow().controller.clone() {
+        if let Ok(ctrl2) = controller.cast::<ICoreWebView2Controller2>() {
+            // SAFETY: `ctrl2` is a live controller cast on the STA thread;
+            // `color` is a plain value copied synchronously by the call.
+            let color = COREWEBVIEW2_COLOR {
+                A: 255,
+                R: 0x12,
+                G: 0x12,
+                B: 0x12,
+            };
+            // SAFETY: live controller2 cast on the STA thread; plain value.
+            if let Err(e) = unsafe { ctrl2.SetDefaultBackgroundColor(color) } {
+                logging::log(format!("background_color_error={e}"));
+            } else {
+                logging::log("background_color=#121212");
+            }
+        }
     }
 
     // --- NavigationStarting -------------------------------------------
