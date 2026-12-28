@@ -35,6 +35,16 @@ VIAddVersionKey "LegalCopyright" "MIT (Rustify); GPL-3.0 (uBlock Origin Lite)"
 !define MUI_ICON "..\assets\rustify.ico"
 !define MUI_UNICON "..\assets\rustify.ico"
 !define MUI_ABORTWARNING
+; Branded art: welcome.bmp (164x314, from welcome.svg) + optional
+; header.bmp (150x57, from header.svg). build.ps1 rasterizes the SVGs to
+; BMP (NSIS embeds BMP only); missing header.bmp = default NSIS header.
+!define MUI_WELCOMEFINISHPAGE_BITMAP "welcome.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP_NOSTRETCH
+!ifdef HEADER_BMP
+  !define MUI_HEADERIMAGE
+  !define MUI_HEADERIMAGE_BITMAP "header.bmp"
+  !define MUI_HEADERIMAGE_RIGHT
+!endif
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch Rustify"
 !define MUI_FINISHPAGE_LINK "Rustify on GitHub"
