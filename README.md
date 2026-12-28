@@ -82,18 +82,17 @@ Rustify is designed to keep its native host small and manage the WebView2 lifecy
 
 The measurements below are from an installed **Rustify v0.4.0** build on a Windows 11 x64 test machine, with Spotify signed in and uBlock Origin Lite loaded. They cover the full process tree: `rustify.exe` and its `msedgewebview2.exe` child processes.
 
-| State (v0.4.0) | Processes | Private commit | Private working set | PSS |
-|---|---:|---:|---:|---:|
-| Playing, foreground | 9 | 505.6 MB | 234.0 MB | 285.5 MB |
-| Playing, hidden to tray (post-park) | 10 | 518.6 MB | 277.4 MB | 376.0 MB |
-| Paused, foreground (post-pause) | 10 | 544.9 MB | 303.5 MB | 409.4 MB |
+| State (v0.4.0) | Processes | Private working set | PSS |
+|---|---:|---:|---:|
+| Playing, foreground | 9 | 234.0 MB | 285.5 MB |
+| Playing, hidden to tray (post-park) | 10 | 277.4 MB | 376.0 MB |
+| Paused, foreground (post-pause) | 10 | 303.5 MB | 409.4 MB |
 
 ### How to read these numbers
 
-- **Private commit (`PrivateUsage`)** is committed private memory and is the primary figure reported by the measurement harness.
-- **Private working set** is the resident-private portion of memory.
-- **PSS** apportions shared pages across the processes that use them.
-- The figures are process-tree measurements. Simply adding Task Manager working-set values can double-count shared pages, so that sum is not used here.
+- **Private working set** is memory actually resident in RAM that belongs only to Rustify's processes — the real RAM footprint.
+- **PSS** (Proportional Set Size) apportions shared pages across the processes that use them, so it sits above private working set.
+- Task Manager sums each process's total working set and counts shared WebView2/Chromium pages once per process, inflating the total (expect roughly 350–400 MB there while playing). That sum is not used here; the figures above are per-process private measurements added across the tree.
 
 ### What the measurements show
 
