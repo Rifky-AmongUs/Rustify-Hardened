@@ -49,10 +49,10 @@ Rustify also includes **uBlock Origin Lite**, the official content-blocking exte
 > Rustify is an independent, unofficial project. It is not affiliated with, endorsed by, or supported by Spotify AB.
 
 <p align="center">
-  <img src="docs/images/rustify-artist-page.jpg" width="100%" alt="Rustify showing Spotify Web Player on an artist page with the custom caption">
+  <img src="docs/images/rustify-artist-page.jpg" width="100%" alt="Rustify showing Spotify Web Player home with the custom caption">
 </p>
 
-<p align="center"><sub>Rustify v0.4.0 — Spotify Web Player artist page with the custom caption (drag by the top bar; stock caption on login/OAuth pages).</sub></p>
+<p align="center"><sub>Rustify v0.4.0 — Spotify Web Player home with the custom caption (drag by the top bar; stock caption on login/OAuth pages).</sub></p>
 
 ## Why Rustify?
 
