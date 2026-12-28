@@ -26,7 +26,7 @@ use crate::logging;
 use crate::memory::{self, MemoryAction, TrimPolicy};
 use crate::platform::{self, SingleInstance};
 use crate::tray::{TrayCallbacks, TrayIcon};
-use crate::webview::{self, WebViewConfig, WebViewHost};
+use crate::webview::{self, ShellCallbacks, WebViewConfig, WebViewHost};
 use crate::window::{MainWindow, WindowEvents};
 
 /// Bench-only flag lookup (`--cdp` / `--url` for the soak harness). Only
@@ -70,6 +70,11 @@ struct Core {
     /// exists (and the WebView2 audio callback) gate timers identically.
     /// Set together with the window latch by `request_quit`/session-end.
     quit_latched: Cell<bool>,
+    /// Shared handle to the `MainWindow` (STA-thread only), installed in
+    /// `run()` right after creation so navigation/shell callbacks can
+    /// toggle caption mode and issue window commands. `Rc<RefCell<…>>`
+    /// because callbacks capture `Rc<Core>` clones.
+    window_cell: Rc<RefCell<Option<MainWindow>>>,
 }
 
 impl Core {
@@ -82,6 +87,7 @@ impl Core {
             hwnd: Cell::new(HWND::default()),
             hidden: Cell::new(false),
             quit_latched: Cell::new(false),
+            window_cell: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -267,6 +273,34 @@ impl Core {
         self.rearm_timer();
     }
 
+    /// Task 2 host toggle: custom caption only on the player origin.
+    /// Every other host (login/OAuth/error) keeps the native caption —
+    /// the hard fallback. Called from NavigationCompleted (STA thread).
+    fn on_navigation_url(&self, url: &str) {
+        let want_custom = url.starts_with("https://open.spotify.com");
+        if let Some(win) = self.window_cell.borrow_mut().as_mut() {
+            win.set_custom_caption(want_custom);
+        }
+    }
+
+    /// Custom caption button commands (Task 2). `close` reuses the locked
+    /// hide-to-tray path exactly (never quits directly).
+    fn shell_close(&self) {
+        self.hide_to_tray();
+    }
+
+    fn shell_minimize(&self) {
+        if let Some(win) = self.window_cell.borrow().as_ref() {
+            win.minimize();
+        }
+    }
+
+    fn shell_maximize(&self) {
+        if let Some(win) = self.window_cell.borrow().as_ref() {
+            win.toggle_maximize();
+        }
+    }
+
     fn on_session_ending(&self) {
         logging::log("session_ending");
         // Latch first (kills timers), then persist placement. The window
@@ -419,7 +453,7 @@ pub fn run() -> i32 {
     let (x, y) = window_config
         .position
         .unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT));
-    let mut window = match MainWindow::new(
+    let window = match MainWindow::new(
         events,
         x,
         y,
@@ -434,6 +468,7 @@ pub fn run() -> i32 {
         }
     };
     core.hwnd.set(window.hwnd());
+    *core.window_cell.borrow_mut() = Some(window);
 
     // --- WebView2 host ---------------------------------------------------
     #[allow(unused_mut)] // bench appends the CDP port below.
@@ -451,10 +486,17 @@ pub fn run() -> i32 {
     #[cfg(not(any(debug_assertions, feature = "bench")))]
     let devtools_enabled = false;
 
-    let (client_w, client_h) = window.client_size();
+    let (client_w, client_h) = {
+        let guard = core.window_cell.borrow();
+        guard.as_ref().expect("window installed").client_size()
+    };
 
     let audio_core = core.clone();
     let loaded_core = core.clone();
+    let nav_core = core.clone();
+    let shell_close_core = core.clone();
+    let shell_min_core = core.clone();
+    let shell_max_core = core.clone();
     let host_config = WebViewConfig {
         user_data_folder: data_dir.join("WebView2"),
         browser_arguments,
@@ -469,9 +511,17 @@ pub fn run() -> i32 {
         on_page_loaded: Rc::new(move || {
             loaded_core.on_page_loaded();
         }),
+        shell: Some(ShellCallbacks {
+            minimize: Rc::new(move || shell_min_core.shell_minimize()),
+            maximize: Rc::new(move || shell_max_core.shell_maximize()),
+            close: Rc::new(move || shell_close_core.shell_close()),
+        }),
+        on_navigation_url: Rc::new(move |url: &str| {
+            nav_core.on_navigation_url(url);
+        }),
     };
 
-    let host = match WebViewHost::new(window.hwnd(), host_config) {
+    let host = match WebViewHost::new(core.hwnd(), host_config) {
         Ok(host) => host,
         Err(error) => {
             logging::log(format!("webview_host_error={error}"));
@@ -492,7 +542,7 @@ pub fn run() -> i32 {
             quit_core.tray_quit();
         }),
     };
-    match TrayIcon::install(window.hwnd(), tray_callbacks) {
+    match TrayIcon::install(core.hwnd(), tray_callbacks) {
         Ok(tray) => {
             *core.tray.borrow_mut() = Some(tray);
             logging::log("tray_installed");
@@ -504,19 +554,34 @@ pub fn run() -> i32 {
         }
     }
 
-    window.show();
+    // `window` lives in `core.window_cell` for the whole loop (callbacks
+    // need it); borrow it briefly for show/size, then recover at exit.
+    {
+        let guard = core.window_cell.borrow();
+        let win = guard.as_ref().expect("window installed");
+        win.show();
+    }
     // Black-first-paint fix (other half): if the async controller already
     // completed before the window was shown, its initial bounds/visibility
     // predate the show. Re-assert from a fresh client-rect read now that
     // the window is visible; no-op when the controller isn't ready yet
     // (on_webview_ready asserts instead when it completes).
     core.with_webview(|host| host.assert_visible_bounds());
-    let (width, height) = window.client_size();
-    logging::log(format!("window_ready client={width}x{height}"));
+    {
+        let guard = core.window_cell.borrow();
+        let win = guard.as_ref().expect("window installed");
+        let (width, height) = win.client_size();
+        logging::log(format!("window_ready client={width}x{height}"));
+    }
     logging::log("window_icon=embedded (rustify.ico via IDI_ICON1; tray uses same resource)");
 
     let exit_code = platform::run_message_loop();
 
+    let window = core
+        .window_cell
+        .borrow_mut()
+        .take()
+        .expect("window installed");
     if !window.quit_latched() {
         logging::log("message_loop_ended_without_quit_latch");
     }
@@ -526,6 +591,5 @@ pub fn run() -> i32 {
     config::save_window_state(window.hwnd(), &core.data_dir);
     let _ = instance;
     let _ = com_guard;
-    let _ = &mut window;
     exit_code
 }

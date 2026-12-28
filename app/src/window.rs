@@ -8,6 +8,7 @@
 //! up the window at process exit.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use windows::core::{w, HRESULT, PCWSTR};
@@ -23,13 +24,15 @@ use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, IsIconic, IsWindow,
-    IsWindowVisible, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, CREATESTRUCTW, CS_HREDRAW,
-    CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, IDI_APPLICATION, SIZE_MINIMIZED, SW_HIDE, SW_MAXIMIZE,
-    SW_RESTORE, SW_SHOW, WINDOW_EX_STYLE, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION,
-    WM_NCCREATE, WM_QUERYENDSESSION, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
+    IsWindowVisible, IsZoomed, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
+    RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, IDI_APPLICATION,
+    NCCALCSIZE_PARAMS, SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WINDOW_EX_STYLE, WM_CLOSE, WM_CONTEXTMENU,
+    WM_DESTROY, WM_ENDSESSION, WM_NCCALCSIZE, WM_NCCREATE, WM_QUERYENDSESSION, WM_SHOWWINDOW,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CYCAPTION};
 
 // Keep the `w!` literals in `new()` / `register_window_class()` in sync
 // with these constants.
@@ -72,7 +75,22 @@ struct WindowState {
     last_width: i32,
     last_height: i32,
     quit_latched: bool,
+    /// Custom-caption mode (Task 2): when true, `WM_NCCALCSIZE` reclaims
+    /// only the top frame (native caption glyphs are not painted there);
+    /// resize borders/shadow/maximized bounds come from `DefWindowProcW`
+    /// unchanged. Toggled by navigation host (Spotify origin only) with
+    /// the stock caption as the always-available fallback.
+    custom_caption: bool,
 }
+
+/// Process-wide custom-caption flag mirrored for `WM_NCCALCSIZE`.
+static CUSTOM_CAPTION: AtomicBool = AtomicBool::new(false);
+
+/// Safety ceiling for the top-frame reclaim (physical px). The actual
+/// reclaim is the runtime caption height (`SM_CYCAPTION`, DPI-scaled for
+/// this PerMonitorV2 app), so native glyphs are fully cleared at any DPI;
+/// this only guards against a pathological metric.
+const CUSTOM_CAPTION_TOP_PX: i32 = 128;
 
 pub struct MainWindow {
     state: Box<WindowState>,
@@ -105,6 +123,7 @@ impl MainWindow {
             last_width: 0,
             last_height: 0,
             quit_latched: false,
+            custom_caption: false,
         });
         let state_ptr = std::ptr::from_mut(&mut *state);
 
@@ -269,6 +288,60 @@ impl MainWindow {
     pub fn set_shown_handler(&mut self, handler: Option<HWndHandler>) {
         self.state.events.shown = handler;
     }
+
+    /// Toggle custom-caption mode and recalculate the frame
+    /// (`SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE` — NOSIZE/NOMOVE are
+    /// essential, otherwise the 0,0,0,0 args would resize the window).
+    /// No-op when unchanged. Off = stock native caption exactly.
+    pub fn set_custom_caption(&mut self, enabled: bool) {
+        if self.state.custom_caption == enabled {
+            return;
+        }
+        self.state.custom_caption = enabled;
+        CUSTOM_CAPTION.store(enabled, Ordering::Relaxed);
+        // SAFETY: `hwnd` is the stored main window; FRAMECHANGED only asks
+        // the system to recalculate the frame (sends WM_NCCALCSIZE).
+        unsafe {
+            let _ = SetWindowPos(
+                self.state.hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE,
+            );
+        }
+        crate::logging::log(if enabled {
+            "custom_caption=on"
+        } else {
+            "custom_caption=off (native)"
+        });
+    }
+
+    pub fn custom_caption(&self) -> bool {
+        self.state.custom_caption
+    }
+
+    /// Minimize (custom caption Min button).
+    pub fn minimize(&self) {
+        // SAFETY: stored main-window handle (see `show`).
+        unsafe {
+            let _ = ShowWindow(self.state.hwnd, SW_MINIMIZE);
+        }
+    }
+
+    /// Toggle maximize/restore (custom caption Max button).
+    pub fn toggle_maximize(&self) {
+        // SAFETY: stored main-window handle (see `show`); IsZoomed only queries it.
+        unsafe {
+            if IsZoomed(self.state.hwnd).as_bool() {
+                let _ = ShowWindow(self.state.hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(self.state.hwnd, SW_MAXIMIZE);
+            }
+        }
+    }
 }
 
 /// Restore and focus another process's window (single-instance handoff).
@@ -391,6 +464,32 @@ unsafe extern "system" fn wnd_proc(
     let state = unsafe { &mut *state_ptr };
 
     match msg {
+        WM_NCCALCSIZE => {
+            // Custom caption (Task 2, native behavior only): let
+            // DefWindowProcW compute the standard client rect (preserves
+            // sizing borders, shadow and maximized work-area handling),
+            // then move ONLY its top edge up by the caption height so web
+            // content reaches the top border and the native caption glyphs
+            // are not painted there. wParam==FALSE (query) never mutated;
+            // when the flag is off this is pure DefWindowProc (fallback).
+            if CUSTOM_CAPTION.load(Ordering::Relaxed) && wparam.0 != 0 && lparam.0 != 0 {
+                // SAFETY: DefWindowProcW for WM_NCCALCSIZE fills
+                // NCCALCSIZE_PARAMS.rgrc in place (params still valid).
+                let result = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
+                // SAFETY: same OS-provided struct, still valid this call;
+                // rgrc[0] now holds the standard client rect.
+                unsafe {
+                    let raw = &mut (*params).rgrc[0];
+                    let caption = GetSystemMetrics(SM_CYCAPTION).max(0) as i32;
+                    let reclaim = caption.clamp(0, CUSTOM_CAPTION_TOP_PX);
+                    raw.top -= reclaim;
+                }
+                return result;
+            }
+            // SAFETY: standard default handling (native caption path).
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_SIZE => {
             if wparam.0 == SIZE_MINIMIZED as usize {
                 state.minimized = true;

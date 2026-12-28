@@ -21,7 +21,7 @@ use webview2_com::{
     CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{Interface as _, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -39,11 +39,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationStartingEventArgs,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
     ICoreWebView2ProcessFailedEventArgs, ICoreWebView2Settings, ICoreWebView2Settings2,
-    ICoreWebView2Settings3, ICoreWebView2Settings5, ICoreWebView2Settings6, ICoreWebView2_19,
-    ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_COLOR, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PROCESS_FAILED_KIND,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    ICoreWebView2Settings3, ICoreWebView2Settings5, ICoreWebView2Settings6, ICoreWebView2Settings9,
+    ICoreWebView2_19, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_COLOR,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
 };
 
 use crate::logging;
@@ -63,22 +63,72 @@ pub const START_URL: &str = "https://open.spotify.com/";
 const HIDE_UPSELLS_JS: &str = r#"
 (function () {
   // Desktop-app polish stylesheet: only on the player origin. OAuth
-  // (accounts.*) and other allowed origins are untouched.
+  // (accounts.*) and other allowed origins are untouched; login/error
+  // pages keep the native caption via the host-side mode toggle.
   if (location.hostname !== 'open.spotify.com') return;
-  var css = '[data-testid="global-nav-bar"] button[data-testid="upgrade-button"],' +
-            'a[href="/download"],' +
-            'a[role="menuitem"][href="https://spotify.com/download"],' +
-            'a[role="menuitem"][href*="/premium/?ref=web_loggedin_upgrade_menu"]{display:none !important}';
+  var css =
+    // Hide download/install + premium prompts (stable selectors only).
+    '[data-testid="global-nav-bar"] button[data-testid="upgrade-button"],' +
+    'a[href="/download"],' +
+    'a[role="menuitem"][href="https://spotify.com/download"],' +
+    'a[role="menuitem"][href*="/premium/?ref=web_loggedin_upgrade_menu"]{display:none !important}' +
+    // Task 2 custom caption: reserve the right-hand cluster width on
+    // Spotify's global nav bar so injected buttons never cover
+    // What's New / Friend Activity / avatar. The stylesheet is installed
+    // in <head> at DOMContentLoaded, before Spotify's SPA mounts the nav
+    // bar, so these rules apply the moment the bar mounts (and on every
+    // later SPA remount).
+    '[data-testid="global-nav-bar"]{padding-right:140px !important}' +
+    // Drag surface (native behavior only): with
+    // ICoreWebView2Settings9::IsNonClientRegionSupportEnabled the OS
+    // provides drag AND double-click-maximize on app-region:drag; no
+    // JS dblclick listener or WM_NCLBUTTONDBLCLK workaround is used.
+    // Every interactive descendant is no-drag.
+    '[data-testid="global-nav-bar"]{app-region:drag !important}' +
+    '[data-testid="global-nav-bar"] a,[data-testid="global-nav-bar"] button,' +
+    '[data-testid="global-nav-bar"] input,[data-testid="global-nav-bar"] [contenteditable],' +
+    '[data-testid="global-nav-bar"] [role="button"],[data-testid="global-nav-bar"] [role="link"],' +
+    '[data-testid="global-nav-bar"] [role="textbox"],[data-testid="global-nav-bar"] [role="searchbox"]{app-region:no-drag !important}' +
+    '#rustify-caption-btns{app-region:no-drag !important;position:fixed;top:0;right:0;height:32px;display:flex;z-index:2147483647}' +
+    '#rustify-caption-btns button{app-region:no-drag !important;width:46px;height:32px;border:0;background:transparent;color:#b3b3b3;font-size:15px;line-height:32px;cursor:pointer;padding:0}' +
+    '#rustify-caption-btns button:hover{background:rgba(255,255,255,.12);color:#fff}' +
+    '#rustify-caption-btns button[data-cmd="close"]:hover{background:#e81123;color:#fff}';
   function apply() {
     if (!document.head) return;
-    if (document.getElementById('rustify-hide-upsells')) return;
-    var el = document.createElement('style');
-    el.id = 'rustify-hide-upsells';
-    el.textContent = css;
-    document.head.appendChild(el);
+    if (!document.getElementById('rustify-hide-upsells')) {
+      var el = document.createElement('style');
+      el.id = 'rustify-hide-upsells';
+      el.textContent = css;
+      document.head.appendChild(el);
+    }
+    // Body may not exist yet on the earliest (interactive) call; the
+    // DOMContentLoaded/load re-runs below cover that case.
+    if (!document.body) return;
+    // Inject caption buttons once (fixed top-right, in the reserved
+    // 140px inset). Runs at DOMContentLoaded/load; no observers/polling.
+    if (!document.getElementById('rustify-caption-btns')) {
+      var bar = document.createElement('div');
+      bar.id = 'rustify-caption-btns';
+      var cmds = [['minimize', '\u2212', 'Minimize'], ['maximize', '\u2610', 'Maximize or restore'], ['close', '\u00d7', 'Close']];
+      for (var i = 0; i < cmds.length; i++) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.cmd = cmds[i][0];
+        b.textContent = cmds[i][1];
+        b.setAttribute('aria-label', cmds[i][2]);
+        b.title = cmds[i][2];
+        b.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          window.chrome.webview.postMessage(ev.currentTarget.dataset.cmd);
+        });
+        bar.appendChild(b);
+      }
+      document.body.appendChild(bar);
+    }
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', apply, { once: true });
+    window.addEventListener('load', apply, { once: true });
   } else {
     apply();
   }
@@ -102,6 +152,15 @@ const ALLOWED_HOSTS: [&str; 12] = [
     "graph.facebook.com",
 ];
 
+/// Shell callbacks invoked from the custom caption buttons (Task 2).
+/// `minimize` / `maximize` / `close` map to window commands; `close` keeps
+/// the locked close-to-tray behavior (handled by the app layer).
+pub struct ShellCallbacks {
+    pub minimize: Rc<dyn Fn()>,
+    pub maximize: Rc<dyn Fn()>,
+    pub close: Rc<dyn Fn()>,
+}
+
 pub struct WebViewConfig {
     pub user_data_folder: std::path::PathBuf,
     pub browser_arguments: String,
@@ -110,6 +169,13 @@ pub struct WebViewConfig {
     pub initial_bounds: (i32, i32),
     pub on_audio_changed: Rc<dyn Fn(bool)>,
     pub on_page_loaded: Rc<dyn Fn()>,
+    /// Custom caption button commands (Task 2). Messages are accepted only
+    /// from `https://open.spotify.com` with an exact payload match.
+    pub shell: Option<ShellCallbacks>,
+    /// Called on every successful navigation completion with the source
+    /// URL so the app can toggle custom-caption mode by host
+    /// (Spotify origin on, everything else native — hard fallback).
+    pub on_navigation_url: Rc<dyn Fn(&str)>,
 }
 
 /// Private host state. Handler objects and tokens are stored here so
@@ -140,6 +206,10 @@ struct HostInner {
     process_failed_token: i64,
     audio_handler: Option<windows::core::IUnknown>,
     audio_token: i64,
+    shell: Option<ShellCallbacks>,
+    on_navigation_url: Rc<dyn Fn(&str)>,
+    web_message_handler: Option<windows::core::IUnknown>,
+    web_message_token: i64,
     /// Environment-recreate attempts remaining for `BrowserProcessExited`
     /// recovery (arm in `new`, decrement per recreate, reset on success).
     /// Bounded so a persistently crashing browser process cannot spin the
@@ -233,6 +303,10 @@ impl WebViewHost {
             process_failed_token: 0,
             audio_handler: None,
             audio_token: 0,
+            shell: config.shell,
+            on_navigation_url: config.on_navigation_url.clone(),
+            web_message_handler: None,
+            web_message_token: 0,
             env_folder: config.user_data_folder.clone(),
             // Placeholder, overwritten immediately below (before any
             // recreate can be scheduled) with the real startup options.
@@ -602,6 +676,23 @@ fn apply_desktop_settings(settings: &ICoreWebView2Settings, devtools_enabled: bo
         }
     }
     let _ = settings.cast::<ICoreWebView2Settings2>();
+    // Settings9: non-client region support (Task 2 custom caption).
+    // Enabled here — settings are applied in `on_webview_ready` BEFORE
+    // the first `Navigate` — so the native drag/double-click caption
+    // behavior is in effect from the first document. Best-effort: on
+    // failure the host keeps the native caption (mode toggle stays off
+    // visually because window frame reclaim requires this agreement).
+    if let Ok(s9) = settings.cast::<ICoreWebView2Settings9>() {
+        // SAFETY: live settings9 cast on the STA thread.
+        unsafe {
+            match s9.SetIsNonClientRegionSupportEnabled(true) {
+                Ok(()) => logging::log("nonclient_region=on"),
+                Err(e) => logging::log(format!("nonclient_region_error={e}")),
+            }
+        }
+    } else {
+        logging::log("nonclient_region=unavailable (native caption fallback)");
+    }
 }
 
 /// Wires the freshly created core webview: stores it, applies
@@ -706,6 +797,10 @@ fn on_webview_ready(
 
     // --- NavigationCompleted ------------------------------------------
     let nav_completed_cb = on_page_loaded.clone();
+    let nav_url_cb = {
+        let guard = inner.borrow();
+        guard.on_navigation_url.clone()
+    };
     let nav_completed = NavigationCompletedEventHandler::create(Box::new(
         move |_sender: Option<ICoreWebView2>,
               args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
@@ -735,6 +830,8 @@ fn on_webview_ready(
                     })
                     .unwrap_or_default();
                 logging::log(format!("page_load=finished host={}", host_of(&source)));
+                // Task 2: host toggles custom caption (Spotify on, rest native).
+                nav_url_cb(&source);
                 nav_completed_cb();
             } else {
                 logging::log("page_load=failed");
@@ -752,6 +849,81 @@ fn on_webview_ready(
             guard.nav_completed_token = nav_completed_token;
         }
         Err(e) => logging::log(format!("nav_completed_handler_error={e}")),
+    }
+
+    // --- WebMessageReceived (Task 2 caption buttons) -------------------
+    // Only exact payloads from https://open.spotify.com are accepted.
+    {
+        let shell_opt = {
+            let guard = inner.borrow();
+            guard.shell.as_ref().map(|s| ShellCallbacks {
+                minimize: s.minimize.clone(),
+                maximize: s.maximize.clone(),
+                close: s.close.clone(),
+            })
+        };
+        if let Some(shell) = shell_opt {
+            let handler = WebMessageReceivedEventHandler::create(Box::new(
+                move |_sender: Option<ICoreWebView2>,
+                      args: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2WebMessageReceivedEventArgs>| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let mut src_pw = PWSTR::null();
+                    // SAFETY: `args` is live for this callback; PWSTR is
+                    // CoTaskMem-owned, freed via take_pwstr.
+                    let source = match unsafe { args.Source(&mut src_pw) } {
+                        Ok(()) => webview2_com::take_pwstr(src_pw),
+                        Err(_) => String::new(),
+                    };
+                    if source != "https://open.spotify.com"
+                        && source != "https://open.spotify.com/"
+                    {
+                        logging::log(format!("shell_msg_rejected source={source}"));
+                        return Ok(());
+                    }
+                    // String payloads only (postMessage from our buttons sends
+                    // a bare string); anything else is rejected below.
+                    let mut payload = String::new();
+                    let mut msg_pw = PWSTR::null();
+                    // SAFETY: live args; out slot stack-owned.
+                    if unsafe { args.TryGetWebMessageAsString(&mut msg_pw) }.is_ok() {
+                        payload = webview2_com::take_pwstr(msg_pw);
+                    }
+                    match payload.as_str() {
+                        "\"minimize\"" | "minimize" => {
+                            logging::log("shell_cmd=minimize");
+                            (shell.minimize)();
+                        }
+                        "\"maximize\"" | "maximize" => {
+                            logging::log("shell_cmd=maximize");
+                            (shell.maximize)();
+                        }
+                        "\"close\"" | "close" => {
+                            logging::log("shell_cmd=close");
+                            (shell.close)();
+                        }
+                        other => {
+                            logging::log(format!("shell_msg_rejected payload={other}"));
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+            let mut token: i64 = 0;
+            // SAFETY: `webview` is live on the STA thread; handler is a valid
+            // handler object and `&mut token` a valid slot.
+            let res = unsafe { webview.add_WebMessageReceived(&handler, &mut token) };
+            match res {
+                Ok(()) => {
+                    let mut guard = inner.borrow_mut();
+                    guard.web_message_handler = handler.cast::<windows::core::IUnknown>().ok();
+                    guard.web_message_token = token;
+                    logging::log("webmessage_handler_ready");
+                }
+                Err(e) => logging::log(format!("webmessage_handler_error={e}")),
+            }
+        }
     }
 
     // --- NewWindowRequested -------------------------------------------
@@ -928,6 +1100,8 @@ fn on_webview_ready(
                 guard.download_token = 0;
                 guard.audio_handler = None;
                 guard.audio_token = 0;
+                guard.web_message_handler = None;
+                guard.web_message_token = 0;
                 (old, folder, options)
             };
             if let Some(old) = old_controller {
