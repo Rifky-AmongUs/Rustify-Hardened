@@ -137,7 +137,7 @@ const HIDE_UPSELLS_JS: &str = r#"
 
 /// Hosts allowlisted at `https`; `chrome-extension` (the pinned uBlock
 /// Origin Lite) and `about:blank` are allowed by scheme instead.
-const ALLOWED_HOSTS: [&str; 12] = [
+const ALLOWED_HOSTS: [&str; 13] = [
     "open.spotify.com",
     "accounts.spotify.com",
     "www.spotify.com",
@@ -145,6 +145,10 @@ const ALLOWED_HOSTS: [&str; 12] = [
     "challenges.cloudflare.com",
     "accounts.google.com",
     "www.google.com",
+    // Google OAuth redirect chain passes through YouTube accounts
+    // (SetSID -> consent). Without it, "Continue with Google" dies with
+    // nav-blocked + page_load=failed ("fries" login). See log evidence.
+    "accounts.youtube.com",
     "appleid.apple.com",
     "www.facebook.com",
     "m.facebook.com",
@@ -1344,6 +1348,10 @@ mod tests {
     fn oauth_hosts_allowed() {
         assert!(is_navigation_allowed("https://accounts.google.com/"));
         assert!(is_navigation_allowed("https://www.google.com/"));
+        // Regression: Google OAuth SetSID redirect via YouTube accounts.
+        assert!(is_navigation_allowed(
+            "https://accounts.youtube.com/accounts/SetSID?ssdc=1"
+        ));
         assert!(is_navigation_allowed("https://appleid.apple.com/"));
         assert!(is_navigation_allowed("https://www.facebook.com/"));
         assert!(is_navigation_allowed("https://m.facebook.com/"));
