@@ -1,0 +1,86 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    name: Build and publish release (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo-audit binary
+        id: cargo-audit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit.exe
+          key: cargo-audit-0.23.0-${{ runner.os }}
+      - name: Audit dependencies
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:USERPROFILE\.cargo\bin\cargo-audit.exe")) {
+            cargo install cargo-audit --locked --version 0.23.0
+          }
+          cargo audit --file app/Cargo.lock
+
+      - name: Fetch pinned uBlock Origin Lite payload
+        shell: pwsh
+        run: ./app/installer/fetch-ublock.ps1
+
+      - name: Build release binary
+        shell: pwsh
+        working-directory: app
+        run: cargo build --release --target x86_64-pc-windows-msvc --locked
+
+      - name: Package portable build and installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = "dist/Rustify-Hardened-portable"
+          New-Item -ItemType Directory -Force -Path "$stage/extensions/ublock" | Out-Null
+          Copy-Item "app/target/x86_64-pc-windows-msvc/release/rustify.exe" "$stage/rustify.exe"
+          Copy-Item "app/installer/ublock-payload/*" "$stage/extensions/ublock" -Recurse -Force
+          Copy-Item "LICENSE" "$stage/LICENSE.txt"
+          Copy-Item "app/installer/ublock-payload/LICENSE.txt" "$stage/UBOL_LICENSE.txt"
+          Copy-Item "app/installer/ublock-payload/SOURCE.txt" "$stage/UBOL_SOURCE.txt"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/Rustify-Hardened-portable.zip" -Force
+          # NSIS is not on the runner image, and SourceForge mirrors do
+          # not serve byte-identical zips, so a pinned zip hash breaks.
+          # Chocolatey's nsis package is version-pinned here and itself
+          # checksum-verifies the official installer it downloads.
+          choco install nsis --version=3.13.0 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed" }
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { throw "makensis not found at $makensis" }
+          ./app/installer/build.ps1 -SkipBuild -SkipUblockFetch -Makensis $makensis
+          Copy-Item "app/dist/*setup.exe" "dist/"
+          $lines = Get-ChildItem "dist" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+          }
+          Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ASCII -Value $lines
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/Rustify-Hardened-portable.zip
+            dist/*setup.exe
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $assets = Get-ChildItem "dist" -File | ForEach-Object { $_.FullName }
+          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --generate-notes --verify-tag
