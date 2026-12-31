@@ -1,10 +1,10 @@
-﻿[package]
+[package]
 name = "rustify"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
-description = "Native Windows host for the official Spotify Web Player"
+description = "Security-hardened native Windows host for the official Spotify Web Player"
 license = "MIT"
-repository = "https://github.com/new-Sinote/Rustify"
+repository = "https://github.com/Rifky-AmongUs/Rustify-Hardened"
 
 [dependencies]
 url = "2"
@@ -29,8 +29,6 @@ embed-resource = "3.0.12"
 # app/installer/fetch-ublock.ps1, manifest-version checked at runtime).
 # Enabled by default per Phase 3 decision; no arbitrary extension loading.
 default = ["ublock"]
-# Test-only: exposes a local CDP port and the --url flag for the soak harness.
-bench = []
 ublock = []
 
 [profile.release]

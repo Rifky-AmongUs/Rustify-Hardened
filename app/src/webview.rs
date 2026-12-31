@@ -71,7 +71,8 @@ const HIDE_UPSELLS_JS: &str = r#"
     '[data-testid="global-nav-bar"] button[data-testid="upgrade-button"],' +
     'a[href="/download"],' +
     'a[role="menuitem"][href="https://spotify.com/download"],' +
-    'a[role="menuitem"][href*="/premium/?ref=web_loggedin_upgrade_menu"]{display:none !important}' +
+    'a[role="menuitem"][href*="/premium/?ref=web_loggedin_upgrade_menu"],' +
+    '[data-testid="upgrade-banner"],[aria-label="Upgrade bar"]{display:none !important}' +
     // Task 2 custom caption: reserve the right-hand cluster width on
     // Spotify's global nav bar so injected buttons never cover
     // What's New / Friend Activity / avatar. The stylesheet is installed
@@ -93,7 +94,40 @@ const HIDE_UPSELLS_JS: &str = r#"
     '#rustify-caption-btns button{app-region:no-drag !important;width:46px;height:32px;border:0;background:transparent;color:#b3b3b3;font-size:15px;line-height:32px;cursor:pointer;padding:0}' +
     '#rustify-caption-btns button:hover{background:rgba(255,255,255,.12);color:#fff}' +
     '#rustify-caption-btns button[data-cmd="close"]:hover{background:#e81123;color:#fff}';
+  // Premium upsell modals are not covered by CSS selectors. Detect a
+  // dialog whose text is a Premium offer and click its own Dismiss
+  // button, so Spotify closes it cleanly. Ported from Rustify-Hardened
+  // v0.3.2; scoped to open.spotify.com by the guard above.
+  function dismissUpsell() {
+    var dialogs = document.querySelectorAll('[role="dialog"], .ReactModal__Content');
+    for (var i = 0; i < dialogs.length; i++) {
+      var text = dialogs[i].textContent || '';
+      if (!/premium/i.test(text)) continue;
+      if (!/(get|try|months? of|upgrade to) premium/i.test(text) &&
+          !/premium for/i.test(text)) continue;
+      var buttons = dialogs[i].querySelectorAll('button');
+      for (var j = 0; j < buttons.length; j++) {
+        if (/^dismiss$/i.test((buttons[j].textContent || '').trim())) {
+          buttons[j].click();
+          return;
+        }
+      }
+    }
+  }
+  var observerStarted = false;
+  function startObserver() {
+    if (observerStarted || !document.documentElement) return;
+    observerStarted = true;
+    dismissUpsell();
+    var pending = false;
+    new MutationObserver(function () {
+      if (pending) return;
+      pending = true;
+      setTimeout(function () { pending = false; dismissUpsell(); }, 300);
+    }).observe(document.documentElement, { childList: true, subtree: true });
+  }
   function apply() {
+    startObserver();
     if (!document.head) return;
     if (!document.getElementById('rustify-hide-upsells')) {
       var el = document.createElement('style');
@@ -624,7 +658,7 @@ fn create_controller(inner: Rc<RefCell<HostInner>>) {
 /// - Status bar OFF (link preview), zoom control OFF, pinch zoom OFF,
 ///   swipe navigation OFF, browser accelerator keys OFF (F5/Ctrl+F/Ctrl+P
 ///   etc. belong to the browser, not the app).
-/// - DevTools per config (debug/bench on, release off — locked decision).
+/// - DevTools permanently disabled (hardening: no bench/CDP feature exists).
 /// - Default context menus intentionally LEFT ENABLED: disabling them
 ///   also kills the browser-provided Copy/Paste/Cut shortcuts (WebView2
 ///   has no built-in clipboard accelerators), which are required desktop
@@ -773,11 +807,13 @@ fn on_webview_ready(
             // cancelling a disallowed navigation is its purpose.
             let _ = unsafe { args.SetCancel(true) };
             let host = host_of(&uri);
-            logging::log(format!("nav blocked host={host} uri={uri}"));
-            let scheme = url::Url::parse(&uri)
-                .map(|u| u.scheme().to_string())
-                .unwrap_or_default();
-            if scheme == "http" || scheme == "https" {
+            // Log the host only, never the full URI (query strings can
+            // carry tokens). Hardening: only https://spotify.com and its
+            // subdomains may leave the app for the default browser; every
+            // other external link is blocked outright instead of being
+            // handed to the shell (phishing surface).
+            logging::log(format!("nav blocked host={host}"));
+            if is_external_link_allowed(&uri) {
                 open_external(&uri);
             }
             Ok(())
@@ -1259,6 +1295,23 @@ fn on_webview_ready(
     logging::log("main_webview_ready");
 }
 
+/// External-link policy (hardening): only `https://spotify.com` and its
+/// subdomains may open in the default browser. No userinfo, no explicit
+/// port, https only.
+fn is_external_link_allowed(uri: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(uri) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return false;
+    }
+    matches!(parsed.host_str(), Some(host) if host == "spotify.com" || host.ends_with(".spotify.com"))
+}
+
 /// Opens `uri` in the user's default browser. Best-effort: failures
 /// are logged, never fatal.
 fn open_external(uri: &str) {
@@ -1334,7 +1387,7 @@ pub fn is_navigation_allowed(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_navigation_allowed, is_shell_message_source_allowed};
+    use super::{is_external_link_allowed, is_navigation_allowed, is_shell_message_source_allowed};
 
     #[test]
     fn spotify_https_allowed() {
@@ -1386,6 +1439,22 @@ mod tests {
     #[test]
     fn about_blank_allowed() {
         assert!(is_navigation_allowed("about:blank"));
+    }
+
+    #[test]
+    fn external_links_spotify_only() {
+        assert!(is_external_link_allowed("https://spotify.com/download"));
+        assert!(is_external_link_allowed("https://www.spotify.com/premium"));
+        assert!(is_external_link_allowed("https://open.spotify.com/"));
+        assert!(!is_external_link_allowed("https://evil.com/"));
+        assert!(!is_external_link_allowed(
+            "https://spotify.com.evil.com/"
+        ));
+        assert!(!is_external_link_allowed("http://spotify.com/"));
+        assert!(!is_external_link_allowed(
+            "https://user@spotify.com/"
+        ));
+        assert!(!is_external_link_allowed("https://spotify.com:8443/"));
     }
 
     #[test]

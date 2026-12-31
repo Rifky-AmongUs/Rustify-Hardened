@@ -55,9 +55,9 @@ pub fn quit_message_id() -> u32 {
 /// `false` when no primary window was found or the post failed, in which
 /// case the caller should fall back to [`restore_and_focus`].
 pub fn request_existing_instance_restore() -> bool {
-    // SAFETY: `w!("Rustify")` is a static null-terminated title; null class
+    // SAFETY: `w!("Rustify Hardened")` is a static null-terminated title; null class
     // matches any class, as in `acquire_single_instance`.
-    let existing = (unsafe { FindWindowW(PCWSTR::null(), w!("Rustify")) }).unwrap_or_default();
+    let existing = (unsafe { FindWindowW(PCWSTR::null(), w!("Rustify Hardened")) }).unwrap_or_default();
     if existing.0.is_null() {
         return false;
     }
@@ -203,7 +203,7 @@ pub fn acquire_single_instance() -> Result<SingleInstance, windows::core::Error>
         // this process: wrapping and dropping it closes it exactly once.
         drop(MutexHandle(handle));
         // SAFETY: Null class matches any class; w!(...) is a valid NUL-terminated title for the call.
-        let existing = unsafe { FindWindowW(PCWSTR::null(), w!("Rustify")) }.unwrap_or_default();
+        let existing = unsafe { FindWindowW(PCWSTR::null(), w!("Rustify Hardened")) }.unwrap_or_default();
         // NOTE: kept for parity; the caller prefers
         // `request_existing_instance_restore` (posted message) and only
         // falls back to `restore_and_focus(existing)` when posting fails.

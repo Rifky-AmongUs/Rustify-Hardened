@@ -29,16 +29,6 @@ use crate::tray::{TrayCallbacks, TrayIcon};
 use crate::webview::{self, ShellCallbacks, WebViewConfig, WebViewHost};
 use crate::window::{MainWindow, WindowEvents};
 
-/// Bench-only flag lookup (`--cdp` / `--url` for the soak harness). Only
-/// compiled/read under `feature = "bench"`; release builds never look.
-#[cfg(feature = "bench")]
-fn bench_arg_value(args: &[String], name: &str) -> Option<String> {
-    args.iter()
-        .position(|arg| arg == name)
-        .and_then(|index| args.get(index + 1))
-        .cloned()
-}
-
 fn deadline_ms(deadline: Instant) -> u32 {
     deadline
         .checked_duration_since(Instant::now())
@@ -340,18 +330,6 @@ pub fn run() -> i32 {
     // Upstream parity line (timings now live in `memory.rs`).
     logging::log("policy hydrate_sec=30 pause_sec=25");
 
-    #[cfg(feature = "bench")]
-    let bench_args: Vec<String> = std::env::args().collect();
-    #[cfg(feature = "bench")]
-    let bench_cdp = bench_arg_value(&bench_args, "--cdp");
-    #[cfg(feature = "bench")]
-    let bench_url = bench_arg_value(&bench_args, "--url");
-    #[cfg(not(feature = "bench"))]
-    let bench_cdp: Option<String> = None;
-    #[cfg(not(feature = "bench"))]
-    let bench_url: Option<String> = None;
-    #[cfg(not(feature = "bench"))]
-    let _ = &bench_cdp;
 
     let window_config = config::load(&data_dir);
 
@@ -471,19 +449,11 @@ pub fn run() -> i32 {
     *core.window_cell.borrow_mut() = Some(window);
 
     // --- WebView2 host ---------------------------------------------------
-    #[allow(unused_mut)] // bench appends the CDP port below.
-    let mut browser_arguments = webview::BROWSER_ARGUMENTS.to_string();
-    #[cfg(feature = "bench")]
-    if let Some(port) = &bench_cdp {
-        browser_arguments.push_str(&format!(" --remote-debugging-port={port}"));
-    }
+    let browser_arguments = webview::BROWSER_ARGUMENTS.to_string();
     logging::log(format!("browser_args={browser_arguments}"));
 
-    // DevTools: debug builds and bench only (locked decision). Release
-    // shipping builds hard-disable it in `webview.rs` settings.
-    #[cfg(any(debug_assertions, feature = "bench"))]
-    let devtools_enabled = true;
-    #[cfg(not(any(debug_assertions, feature = "bench")))]
+    // DevTools are permanently disabled in this fork, in every build
+    // profile. There is no bench/CDP feature to re-enable them.
     let devtools_enabled = false;
 
     let (client_w, client_h) = {
@@ -501,9 +471,7 @@ pub fn run() -> i32 {
         user_data_folder: data_dir.join("WebView2"),
         browser_arguments,
         devtools_enabled,
-        start_url: bench_url
-            .clone()
-            .unwrap_or_else(|| webview::START_URL.to_string()),
+        start_url: webview::START_URL.to_string(),
         initial_bounds: (client_w.max(1), client_h.max(1)),
         on_audio_changed: Rc::new(move |playing: bool| {
             audio_core.on_audio_changed(playing);

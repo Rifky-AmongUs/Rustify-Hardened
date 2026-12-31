@@ -84,7 +84,7 @@ impl TrayIcon {
         };
 
         let mut sz_tip = [0u16; 128];
-        for (dst, src) in sz_tip.iter_mut().zip("Rustify".encode_utf16()) {
+        for (dst, src) in sz_tip.iter_mut().zip("Rustify Hardened".encode_utf16()) {
             *dst = src;
         }
 
@@ -160,7 +160,7 @@ impl TrayIcon {
         }
     }
 
-    /// Show the tray popup menu ("Show Rustify" / "Quit") at the cursor.
+    /// Show the tray popup menu ("Show Rustify Hardened" / "Quit") at the cursor.
     pub fn show_context_menu(&self) {
         // SAFETY: CreatePopupMenu takes no pointers or parameters; a null/invalid result is reported as Err by the windows-rs wrapper.
         let menu = match unsafe { CreatePopupMenu() } {
@@ -173,7 +173,7 @@ impl TrayIcon {
 
         // Owned wide buffers (the pattern window.rs uses for window text):
         // both locals live for the whole synchronous menu setup below.
-        let show_wide: Vec<u16> = "Show Rustify"
+        let show_wide: Vec<u16> = "Show Rustify Hardened"
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
@@ -187,7 +187,7 @@ impl TrayIcon {
         unsafe {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         }
-        // SAFETY: same valid-menu and live-buffer invariants as the "Show Rustify" item above; numeric command id 2.
+        // SAFETY: same valid-menu and live-buffer invariants as the "Show Rustify Hardened" item above; numeric command id 2.
         unsafe {
             let _ = AppendMenuW(menu, MF_STRING, 2, PCWSTR(quit_wide.as_ptr()));
         }

@@ -1,4 +1,4 @@
-﻿; Rustify per-user installer.
+; Rustify per-user installer.
 ; Build from this directory: makensis rustify.nsi
 ; The output is written to ..\dist\.
 
@@ -10,26 +10,26 @@ SetCompressorDictSize 64
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 
-!define APP_NAME "Rustify"
-!define APP_VERSION "0.4.0"
-!define APP_PUBLISHER "Rustify contributors"
+!define APP_NAME "Rustify Hardened"
+!define APP_VERSION "0.4.1"
+!define APP_PUBLISHER "Rustify Hardened contributors"
 !define APP_EXE "rustify.exe"
 !define APP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustify"
 !define APP_DATA "$LOCALAPPDATA\Rustify"
 
 Name "${APP_NAME} ${APP_VERSION}"
 BrandingText "${APP_NAME}"
-OutFile "..\dist\${APP_NAME}-${APP_VERSION}-x64-setup.exe"
+OutFile "..\dist\Rustify-Hardened-${APP_VERSION}-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 InstallDirRegKey HKCU "Software\${APP_NAME}" "InstallDir"
 RequestExecutionLevel user
 
-VIProductVersion "0.4.0.0"
+VIProductVersion "0.4.1.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APP_NAME} installer"
-VIAddVersionKey "FileVersion" "0.4.0.0"
+VIAddVersionKey "FileVersion" "0.4.1.0"
 VIAddVersionKey "LegalCopyright" "MIT (Rustify); GPL-3.0 (uBlock Origin Lite)"
 
 !define MUI_ICON "..\assets\rustify.ico"
@@ -46,9 +46,9 @@ VIAddVersionKey "LegalCopyright" "MIT (Rustify); GPL-3.0 (uBlock Origin Lite)"
   !define MUI_HEADERIMAGE_RIGHT
 !endif
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
-!define MUI_FINISHPAGE_RUN_TEXT "Launch Rustify"
-!define MUI_FINISHPAGE_LINK "Rustify on GitHub"
-!define MUI_FINISHPAGE_LINK_LOCATION "https://github.com/new-Sinote/Rustify"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch Rustify Hardened"
+!define MUI_FINISHPAGE_LINK "Rustify Hardened on GitHub"
+!define MUI_FINISHPAGE_LINK_LOCATION "https://github.com/Rifky-AmongUs/Rustify-Hardened"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
@@ -62,7 +62,7 @@ VIAddVersionKey "LegalCopyright" "MIT (Rustify); GPL-3.0 (uBlock Origin Lite)"
 
 !insertmacro MUI_LANGUAGE "English"
 
-Section "Rustify" SecMain
+Section "Rustify Hardened" SecMain
   SetShellVarContext current
   SetOutPath "$INSTDIR"
 
@@ -71,7 +71,7 @@ Section "Rustify" SecMain
   ClearErrors
   Delete "$INSTDIR\${APP_EXE}"
   IfErrors 0 install
-  MessageBox MB_OK|MB_ICONSTOP "Rustify is still running. Quit it from the tray menu, then run this installer again."
+  MessageBox MB_OK|MB_ICONSTOP "Rustify Hardened is still running. Quit it from the tray menu, then run this installer again."
   Abort
 
   install:
@@ -99,7 +99,7 @@ Section "Rustify" SecMain
   WriteRegStr HKCU "${APP_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${APP_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegStr HKCU "${APP_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${APP_KEY}" "URLInfoAbout" "https://github.com/new-Sinote/Rustify"
+  WriteRegStr HKCU "${APP_KEY}" "URLInfoAbout" "https://github.com/Rifky-AmongUs/Rustify-Hardened"
   WriteRegDWORD HKCU "${APP_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${APP_KEY}" "NoRepair" 1
 
@@ -127,7 +127,7 @@ Section "Uninstall"
 
   IfSilent keep_data
   MessageBox MB_YESNO|MB_ICONQUESTION \
-    "Also remove your Rustify browser profile and settings?$\r$\n$\r$\nThis signs you out of Spotify and deletes the local WebView2 data in:$\r$\n${APP_DATA}" \
+    "Also remove your Rustify Hardened browser profile and settings?$\r$\n$\r$\nThis signs you out of Spotify and deletes the local WebView2 data in:$\r$\n${APP_DATA}" \
     IDNO keep_data
   RMDir /r "${APP_DATA}"
 

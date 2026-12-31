@@ -1,4 +1,4 @@
-﻿param(
+param(
   [switch]$SkipBuild,
   [switch]$SkipUblockFetch,
   [string]$Makensis = ""
@@ -127,7 +127,7 @@ if (-not $Makensis -or -not (Test-Path $Makensis)) {
 }
 
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-$setup = Join-Path $distDir "Rustify-0.4.0-x64-setup.exe"
+$setup = Join-Path $distDir "Rustify-Hardened-0.4.1-x64-setup.exe"
 if (Test-Path $setup) { Remove-Item $setup -Force }
 
 Push-Location $installerDir
