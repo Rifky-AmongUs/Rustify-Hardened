@@ -355,12 +355,9 @@ pub fn run() -> i32 {
         env!("CARGO_PKG_VERSION"),
         data_dir.display()
     ));
-    // Upstream parity line (timings now live in `memory.rs`).
-    logging::log("policy hydrate_sec=30 pause_sec=25");
-
-
-    let window_config = config::load(&data_dir);
-
+    // Window config is loaded after the single-instance check below:
+    // a second launch only asks the primary to restore itself and
+    // exits, so it should not pay for config IO first.
     // Single instance (Phase 2, verified): a second launch asks the primary
     // to restore itself via posted message — so the WebView2 restore
     // sequence runs on the primary's STA thread — and exits 0. The direct
@@ -386,6 +383,8 @@ pub fn run() -> i32 {
     // matches on these values and a 0 sentinel would alias WM_NULL.
     let _ = platform::restore_message_id();
     let _ = platform::quit_message_id();
+
+    let window_config = config::load(&data_dir);
 
     let com_guard = match platform::ComStaGuard::init() {
         Ok(guard) => guard,
@@ -533,6 +532,17 @@ pub fn run() -> i32 {
     };
     core.set_webview(host);
 
+    // Show the window before installing the tray icon: environment
+    // creation is already running async, and Shell_NotifyIcon can block
+    // briefly, so the user sees the window (dark background, no white
+    // flash) as early as possible. The message loop is not running yet,
+    // so no close-to-tray can be processed before the tray exists.
+    {
+        let guard = core.window_cell.borrow();
+        let win = guard.as_ref().expect("window installed");
+        win.show();
+    }
+
     // --- Tray icon (Phase 4) ---------------------------------------------
     // Show -> restore (full sequence) ; Quit -> latch-first (see Core).
     let show_core = core.clone();
@@ -557,13 +567,6 @@ pub fn run() -> i32 {
         }
     }
 
-    // `window` lives in `core.window_cell` for the whole loop (callbacks
-    // need it); borrow it briefly for show/size, then recover at exit.
-    {
-        let guard = core.window_cell.borrow();
-        let win = guard.as_ref().expect("window installed");
-        win.show();
-    }
     // Black-first-paint fix (other half): if the async controller already
     // completed before the window was shown, its initial bounds/visibility
     // predate the show. Re-assert from a fresh client-rect read now that
@@ -576,7 +579,6 @@ pub fn run() -> i32 {
         let (width, height) = win.client_size();
         logging::log(format!("window_ready client={width}x{height}"));
     }
-    logging::log("window_icon=embedded (rustify.ico via IDI_ICON1; tray uses same resource)");
 
     let exit_code = platform::run_message_loop();
 

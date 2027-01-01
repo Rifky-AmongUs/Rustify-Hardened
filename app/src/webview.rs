@@ -41,7 +41,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller2, ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
     ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationStartingEventArgs,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
-    ICoreWebView2ProcessFailedEventArgs, ICoreWebView2Settings, ICoreWebView2Settings2,
+    ICoreWebView2ProcessFailedEventArgs, ICoreWebView2Settings,
     ICoreWebView2Settings3, ICoreWebView2Settings5, ICoreWebView2Settings6, ICoreWebView2Settings9,
     ICoreWebView2_19, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_COLOR,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
@@ -695,7 +695,6 @@ fn apply_desktop_settings(settings: &ICoreWebView2Settings, devtools_enabled: bo
             }
         }
     }
-    let _ = settings.cast::<ICoreWebView2Settings2>();
     // Settings9: non-client region support (Task 2 custom caption).
     // Enabled here — settings are applied in `on_webview_ready` BEFORE
     // the first `Navigate` — so the native drag/double-click caption
