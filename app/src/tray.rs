@@ -232,6 +232,10 @@ impl TrayIcon {
             let _ = DestroyMenu(menu);
         }
 
+        // Logged so a dead menu click (cmd=0, dismissed without a
+        // command) is distinguishable from a quit-path failure in
+        // rustify.log.
+        crate::logging::log(format!("tray_menu_cmd={cmd}"));
         match cmd {
             1 => (self.callbacks.on_show)(),
             2 => (self.callbacks.on_quit)(),

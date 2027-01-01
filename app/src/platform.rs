@@ -133,7 +133,7 @@ pub fn run_message_loop() -> i32 {
 }
 
 /// Ask the calling thread's message loop to quit with exit code 0.
-#[allow(dead_code)] // Phase 4 tray Quit entry point.
+/// Tray Quit fallback when the window latch cannot be reached.
 pub fn request_quit() {
     // SAFETY: Posts WM_QUIT to calling thread's queue; this app's loop runs on the calling thread.
     unsafe { PostQuitMessage(0) };

@@ -151,36 +151,31 @@ impl Core {
     }
 
     /// Tray "Quit": latch first (mirror + kill timer), persist placement,
-    /// then ask the window itself to latch + post quit. The window is
-    /// reached via a posted restore-style message handler installed in
-    /// `run()` (`quit_requested`), because tray callbacks capture only
-    /// `Rc<Core>`. Ordering guarantee: latch (mirror) happens before any
-    /// `PostQuitMessage`, so no timer can fire in between.
+    /// then latch the window + post quit directly (see body). Ordering
+    /// guarantee: latch (mirror) happens before any `PostQuitMessage`,
+    /// so no timer can fire in between.
     fn tray_quit(&self) {
+        // Latch first (mirror + kill timer), persist placement, then quit
+        // directly on this STA thread. This used to post an internal
+        // message and let the window proc post WM_QUIT; Rifky's 1 Jan
+        // 2027 test showed tray Quit not exiting, and the roundtrip was
+        // an unnecessary failure point between the menu click and
+        // PostQuitMessage. Core owns the window via `window_cell` now,
+        // so latch the window itself here; if that borrow is somehow
+        // held, PostQuitMessage alone still ends the loop.
         self.request_quit();
         let hwnd = self.hwnd();
         if !hwnd.0.is_null() {
             config::save_window_state(hwnd, &self.data_dir);
-            self.request_window_quit(hwnd);
         }
-    }
-
-    /// Post the internal quit message to our own window; its handler (in
-    /// `run()`) calls `MainWindow::request_quit` on the STA thread.
-    fn request_window_quit(&self, hwnd: HWND) {
-        let message_id = platform::quit_message_id();
-        if message_id != 0 {
-            // SAFETY: `hwnd` is our stored main window; PostMessageW only
-            // queues the message (no Rust memory dereferenced).
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                    Some(hwnd),
-                    message_id,
-                    windows::Win32::Foundation::WPARAM(0),
-                    windows::Win32::Foundation::LPARAM(0),
-                );
-            }
+        match self.window_cell.try_borrow_mut() {
+            Ok(mut guard) => match guard.as_mut() {
+                Some(window) => window.request_quit(),
+                None => platform::request_quit(),
+            },
+            Err(_) => platform::request_quit(),
         }
+        logging::log("tray_quit_posted");
     }
 
     /// Full AGENTS hide sequence from `WM_CLOSE`: save placement ->
