@@ -17,12 +17,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, CoreWebView2EnvironmentOptions,
+    AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler,
 };
 use windows::core::{Interface as _, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -67,8 +68,9 @@ pub const START_URL: &str = "https://open.spotify.com/";
 const HIDE_UPSELLS_JS: &str = r#"
 (function () {
   // Desktop-app polish stylesheet: only on the player origin. OAuth
-  // (accounts.*) and other allowed origins are untouched; login/error
-  // pages keep the native caption via the host-side mode toggle.
+  // (accounts.*) and other allowed origins are untouched. The window
+  // keeps the native Windows caption (name + version + one set of
+  // min/max/close) on every page.
   if (location.hostname !== 'open.spotify.com') return;
   var css =
     // Hide download/install + premium prompts (stable selectors only).
@@ -76,14 +78,12 @@ const HIDE_UPSELLS_JS: &str = r#"
     'a[href="/download"],' +
     'a[role="menuitem"][href="https://spotify.com/download"],' +
     'a[role="menuitem"][href*="/premium/?ref=web_loggedin_upgrade_menu"],' +
-    '[data-testid="upgrade-banner"],[aria-label="Upgrade bar"]{display:none !important}' +
-    // Task 2 custom caption: reserve the right-hand cluster width on
-    // Spotify's global nav bar so injected buttons never cover
-    // What's New / Friend Activity / avatar. The stylesheet is installed
-    // in <head> at DOMContentLoaded, before Spotify's SPA mounts the nav
-    // bar, so these rules apply the moment the bar mounts (and on every
-    // later SPA remount).
-    '[data-testid="global-nav-bar"]{padding-right:140px !important}' +
+    '[data-testid="upgrade-banner"],[aria-label="Upgrade bar"],' +
+    // Miniplayer (Document Picture-in-Picture) cannot work in this
+    // single-WebView host: its popup is about:blank, which must never
+    // navigate the main view (that left a black window). Hide the
+    // button so users do not click a broken control.
+    'button[data-testid="pip-toggle-button"]{display:none !important}' +
     // Drag surface (native behavior only): with
     // ICoreWebView2Settings9::IsNonClientRegionSupportEnabled the OS
     // provides drag AND double-click-maximize on app-region:drag; no
@@ -93,11 +93,7 @@ const HIDE_UPSELLS_JS: &str = r#"
     '[data-testid="global-nav-bar"] a,[data-testid="global-nav-bar"] button,' +
     '[data-testid="global-nav-bar"] input,[data-testid="global-nav-bar"] [contenteditable],' +
     '[data-testid="global-nav-bar"] [role="button"],[data-testid="global-nav-bar"] [role="link"],' +
-    '[data-testid="global-nav-bar"] [role="textbox"],[data-testid="global-nav-bar"] [role="searchbox"]{app-region:no-drag !important}' +
-    '#rustify-caption-btns{app-region:no-drag !important;position:fixed;top:0;right:0;height:32px;display:flex;z-index:2147483647}' +
-    '#rustify-caption-btns button{app-region:no-drag !important;width:46px;height:32px;border:0;background:transparent;color:#b3b3b3;font-size:15px;line-height:32px;cursor:pointer;padding:0}' +
-    '#rustify-caption-btns button:hover{background:rgba(255,255,255,.12);color:#fff}' +
-    '#rustify-caption-btns button[data-cmd="close"]:hover{background:#e81123;color:#fff}';
+    '[data-testid="global-nav-bar"] [role="textbox"],[data-testid="global-nav-bar"] [role="searchbox"]{app-region:no-drag !important}';
   // Premium upsell modals are not covered by CSS selectors. Detect a
   // dialog whose text is a Premium offer and click its own Dismiss
   // button, so Spotify closes it cleanly. Ported from Rustify-Hardened
@@ -139,30 +135,6 @@ const HIDE_UPSELLS_JS: &str = r#"
       el.textContent = css;
       document.head.appendChild(el);
     }
-    // Body may not exist yet on the earliest (interactive) call; the
-    // DOMContentLoaded/load re-runs below cover that case.
-    if (!document.body) return;
-    // Inject caption buttons once (fixed top-right, in the reserved
-    // 140px inset). Runs at DOMContentLoaded/load; no observers/polling.
-    if (!document.getElementById('rustify-caption-btns')) {
-      var bar = document.createElement('div');
-      bar.id = 'rustify-caption-btns';
-      var cmds = [['minimize', '\u2212', 'Minimize'], ['maximize', '\u2610', 'Maximize or restore'], ['close', '\u00d7', 'Close']];
-      for (var i = 0; i < cmds.length; i++) {
-        var b = document.createElement('button');
-        b.type = 'button';
-        b.dataset.cmd = cmds[i][0];
-        b.textContent = cmds[i][1];
-        b.setAttribute('aria-label', cmds[i][2]);
-        b.title = cmds[i][2];
-        b.addEventListener('click', function (ev) {
-          ev.preventDefault();
-          window.chrome.webview.postMessage(ev.currentTarget.dataset.cmd);
-        });
-        bar.appendChild(b);
-      }
-      document.body.appendChild(bar);
-    }
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', apply, { once: true });
@@ -194,15 +166,6 @@ const ALLOWED_HOSTS: [&str; 13] = [
     "graph.facebook.com",
 ];
 
-/// Shell callbacks invoked from the custom caption buttons (Task 2).
-/// `minimize` / `maximize` / `close` map to window commands; `close` keeps
-/// the locked close-to-tray behavior (handled by the app layer).
-pub struct ShellCallbacks {
-    pub minimize: Rc<dyn Fn()>,
-    pub maximize: Rc<dyn Fn()>,
-    pub close: Rc<dyn Fn()>,
-}
-
 pub struct WebViewConfig {
     pub user_data_folder: std::path::PathBuf,
     pub browser_arguments: String,
@@ -211,13 +174,11 @@ pub struct WebViewConfig {
     pub initial_bounds: (i32, i32),
     pub on_audio_changed: Rc<dyn Fn(bool)>,
     pub on_page_loaded: Rc<dyn Fn()>,
-    /// Custom caption button commands (Task 2). Messages are accepted only
-    /// from `https://open.spotify.com` with an exact payload match.
-    pub shell: Option<ShellCallbacks>,
-    /// Called on every successful navigation completion with the source
-    /// URL so the app can toggle custom-caption mode by host
-    /// (Spotify origin on, everything else native — hard fallback).
-    pub on_navigation_url: Rc<dyn Fn(&str)>,
+    /// Called when a page element enters/leaves HTML fullscreen
+    /// (Spotify's fullscreen button), so the app can maximize/restore
+    /// the host window. Without this the element only fills the
+    /// WebView bounds and the window chrome stays around it.
+    pub on_fullscreen_changed: Rc<dyn Fn(bool)>,
 }
 
 /// Private host state. Handler objects and tokens are stored here so
@@ -248,10 +209,9 @@ struct HostInner {
     process_failed_token: i64,
     audio_handler: Option<windows::core::IUnknown>,
     audio_token: i64,
-    shell: Option<ShellCallbacks>,
-    on_navigation_url: Rc<dyn Fn(&str)>,
-    web_message_handler: Option<windows::core::IUnknown>,
-    web_message_token: i64,
+    on_fullscreen_changed: Rc<dyn Fn(bool)>,
+    fullscreen_handler: Option<windows::core::IUnknown>,
+    fullscreen_token: i64,
     accelerator_handler: Option<windows::core::IUnknown>,
     accelerator_token: i64,
     /// Environment-recreate attempts remaining for `BrowserProcessExited`
@@ -347,10 +307,9 @@ impl WebViewHost {
             process_failed_token: 0,
             audio_handler: None,
             audio_token: 0,
-            shell: config.shell,
-            on_navigation_url: config.on_navigation_url.clone(),
-            web_message_handler: None,
-            web_message_token: 0,
+            on_fullscreen_changed: config.on_fullscreen_changed.clone(),
+            fullscreen_handler: None,
+            fullscreen_token: 0,
             accelerator_handler: None,
             accelerator_token: 0,
             env_folder: config.user_data_folder.clone(),
@@ -860,10 +819,6 @@ fn on_webview_ready(
 
     // --- NavigationCompleted ------------------------------------------
     let nav_completed_cb = on_page_loaded.clone();
-    let nav_url_cb = {
-        let guard = inner.borrow();
-        guard.on_navigation_url.clone()
-    };
     let nav_completed = NavigationCompletedEventHandler::create(Box::new(
         move |_sender: Option<ICoreWebView2>,
               args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
@@ -893,8 +848,6 @@ fn on_webview_ready(
                     })
                     .unwrap_or_default();
                 logging::log(format!("page_load=finished host={}", host_of(&source)));
-                // Task 2: host toggles custom caption (Spotify on, rest native).
-                nav_url_cb(&source);
                 nav_completed_cb();
             } else {
                 logging::log("page_load=failed");
@@ -914,78 +867,38 @@ fn on_webview_ready(
         Err(e) => logging::log(format!("nav_completed_handler_error={e}")),
     }
 
-    // --- WebMessageReceived (Task 2 caption buttons) -------------------
-    // Only exact payloads from https://open.spotify.com are accepted.
+    // --- ContainsFullScreenElementChanged -----------------------------
+    // Spotify's fullscreen button calls requestFullscreen on an element;
+    // WebView2 then sizes that element to the WebView only. Forward the
+    // state so the app maximizes/restores the host window around it.
     {
-        let shell_opt = {
-            let guard = inner.borrow();
-            guard.shell.as_ref().map(|s| ShellCallbacks {
-                minimize: s.minimize.clone(),
-                maximize: s.maximize.clone(),
-                close: s.close.clone(),
-            })
-        };
-        if let Some(shell) = shell_opt {
-            let handler = WebMessageReceivedEventHandler::create(Box::new(
-                move |_sender: Option<ICoreWebView2>,
-                      args: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2WebMessageReceivedEventArgs>| {
-                    let Some(args) = args else {
-                        return Ok(());
-                    };
-                    let mut src_pw = PWSTR::null();
-                    // SAFETY: `args` is live for this callback; PWSTR is
-                    // CoTaskMem-owned, freed via take_pwstr.
-                    let source = match unsafe { args.Source(&mut src_pw) } {
-                        Ok(()) => webview2_com::take_pwstr(src_pw),
-                        Err(_) => String::new(),
-                    };
-                    // Origin check: scheme+host (Source includes path).
-                    // See `is_shell_message_source_allowed`.
-                    if !is_shell_message_source_allowed(&source) {
-                        logging::log(format!("shell_msg_rejected source={source}"));
-                        return Ok(());
-                    }
-                    // String payloads only (postMessage from our buttons sends
-                    // a bare string); anything else is rejected below.
-                    let mut payload = String::new();
-                    let mut msg_pw = PWSTR::null();
-                    // SAFETY: live args; out slot stack-owned.
-                    if unsafe { args.TryGetWebMessageAsString(&mut msg_pw) }.is_ok() {
-                        payload = webview2_com::take_pwstr(msg_pw);
-                    }
-                    match payload.as_str() {
-                        "\"minimize\"" | "minimize" => {
-                            logging::log("shell_cmd=minimize");
-                            (shell.minimize)();
-                        }
-                        "\"maximize\"" | "maximize" => {
-                            logging::log("shell_cmd=maximize");
-                            (shell.maximize)();
-                        }
-                        "\"close\"" | "close" => {
-                            logging::log("shell_cmd=close");
-                            (shell.close)();
-                        }
-                        other => {
-                            logging::log(format!("shell_msg_rejected payload={other}"));
-                        }
-                    }
-                    Ok(())
-                },
-            ));
-            let mut token: i64 = 0;
-            // SAFETY: `webview` is live on the STA thread; handler is a valid
-            // handler object and `&mut token` a valid slot.
-            let res = unsafe { webview.add_WebMessageReceived(&handler, &mut token) };
-            match res {
-                Ok(()) => {
-                    let mut guard = inner.borrow_mut();
-                    guard.web_message_handler = handler.cast::<windows::core::IUnknown>().ok();
-                    guard.web_message_token = token;
-                    logging::log("webmessage_handler_ready");
-                }
-                Err(e) => logging::log(format!("webmessage_handler_error={e}")),
+        let fullscreen_cb = inner.borrow().on_fullscreen_changed.clone();
+        let handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(
+            move |sender: Option<ICoreWebView2>, _args: Option<windows::core::IUnknown>| {
+                let Some(sender) = sender else {
+                    return Ok(());
+                };
+                let mut contains = BOOL(0);
+                // SAFETY: `sender` is the live core webview for this
+                // callback and `&mut contains` is a valid out slot.
+                let contains = unsafe { sender.ContainsFullScreenElement(&mut contains) }
+                    .map(|()| contains.as_bool())
+                    .unwrap_or(false);
+                logging::log(format!("fullscreen_element={contains}"));
+                fullscreen_cb(contains);
+                Ok(())
+            },
+        ));
+        let mut token: i64 = 0;
+        // SAFETY: `webview` is live on the STA thread; handler is a valid
+        // handler object and `&mut token` a valid slot.
+        match unsafe { webview.add_ContainsFullScreenElementChanged(&handler, &mut token) } {
+            Ok(()) => {
+                let mut guard = inner.borrow_mut();
+                guard.fullscreen_handler = handler.cast::<windows::core::IUnknown>().ok();
+                guard.fullscreen_token = token;
             }
+            Err(e) => logging::log(format!("fullscreen_handler_error={e}")),
         }
     }
 
@@ -1009,7 +922,7 @@ fn on_webview_ready(
             // SAFETY: `args` is live for this callback; marking the
             // popup handled is what stops WebView2 opening a new window.
             let _ = unsafe { args.SetHandled(true) };
-            if is_navigation_allowed(&uri) {
+            if is_popup_inplace_allowed(&uri) {
                 if let Some(sender) = sender {
                     let target = HSTRING::from(uri.as_str());
                     // SAFETY: `sender` is the live source webview on
@@ -1018,6 +931,12 @@ fn on_webview_ready(
                     // OAuth popups (Google/Apple/Facebook) working.
                     let _ = unsafe { sender.Navigate(&target) };
                 }
+            } else if uri == "about:blank" {
+                // Document Picture-in-Picture (Spotify Miniplayer) and
+                // window.open('about:blank') land here. Navigating the
+                // main view to about:blank left a black window that
+                // needed quit+reopen; block it, main view stays put.
+                logging::log("popup_blocked=about_blank (miniplayer/pip unsupported)");
             } else {
                 logging::log(format!("popup blocked host={}", host_of(&uri)));
             }
@@ -1163,8 +1082,8 @@ fn on_webview_ready(
                 guard.download_token = 0;
                 guard.audio_handler = None;
                 guard.audio_token = 0;
-                guard.web_message_handler = None;
-                guard.web_message_token = 0;
+                guard.fullscreen_handler = None;
+                guard.fullscreen_token = 0;
                 guard.accelerator_handler = None;
                 guard.accelerator_token = 0;
                 (old, folder, options)
@@ -1503,21 +1422,25 @@ fn host_of(uri: &str) -> String {
     }
 }
 
-/// Custom-caption message origin check: `https` + exact host
-/// `open.spotify.com` (any path — WebMessageReceived Source is the full
-/// page URL, e.g. `/playlist/...`). No userinfo, no explicit port.
-/// Regression: exact-string match on the bare origin rejected every
-/// sub-page, so Min/Max did nothing without a second click that landed
-/// on the root document and Close never fired.
-pub fn is_shell_message_source_allowed(source: &str) -> bool {
-    url::Url::parse(source)
-        .map(|u| {
-            u.scheme() == "https"
-                && u.host_str() == Some("open.spotify.com")
-                && u.username().is_empty()
-                && u.port().is_none()
-        })
-        .unwrap_or(false)
+/// Popup policy: a popup may navigate the main view in place ONLY for
+/// https on an allowlisted host (OAuth sign-in popups). `about:blank`
+/// (Document Picture-in-Picture / Miniplayer, `window.open()`) and
+/// `chrome-extension` popups are blocked: navigating the main view to
+/// about:blank was the black-window bug.
+pub fn is_popup_inplace_allowed(uri: &str) -> bool {
+    if uri == "about:blank" {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(uri) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    match parsed.host_str() {
+        Some(host) => ALLOWED_HOSTS.contains(&host),
+        None => false,
+    }
 }
 
 /// Navigation allowlist: `https` on a known host, any
@@ -1547,7 +1470,7 @@ pub fn is_navigation_allowed(url: &str) -> bool {
 mod tests {
     use super::{
         history_direction, is_external_link_allowed, is_navigation_allowed,
-        is_shell_message_source_allowed, HistoryDirection, VK_LEFT, VK_RIGHT,
+        is_popup_inplace_allowed, HistoryDirection, VK_LEFT, VK_RIGHT,
     };
 
     #[test]
@@ -1619,41 +1542,20 @@ mod tests {
     }
 
     #[test]
-    fn shell_source_subpages_allowed() {
-        // Regression: caption buttons on any Spotify sub-page must pass
-        // (Source is the full URL incl. path). Root still passes.
-        assert!(is_shell_message_source_allowed("https://open.spotify.com/"));
-        assert!(is_shell_message_source_allowed(
-            "https://open.spotify.com/playlist/1VdvsYVIwWL6PSj0SljagC"
-        ));
-        assert!(is_shell_message_source_allowed(
-            "https://open.spotify.com/artist/xyz?si=abc#frag"
-        ));
-        assert!(is_shell_message_source_allowed(
-            "https://open.spotify.com/search?q=drake"
-        ));
+    fn popup_oauth_inplace_allowed() {
+        assert!(is_popup_inplace_allowed("https://accounts.google.com/o/oauth2"));
+        assert!(is_popup_inplace_allowed("https://open.spotify.com/"));
     }
 
     #[test]
-    fn shell_source_evil_blocked() {
-        assert!(!is_shell_message_source_allowed(
-            "https://evil.com/playlist/x"
-        ));
-        assert!(!is_shell_message_source_allowed(
-            "https://open.spotify.com.evil.com/"
-        ));
-        assert!(!is_shell_message_source_allowed("http://open.spotify.com/"));
-        assert!(!is_shell_message_source_allowed(
-            "https://accounts.spotify.com/"
-        ));
-        assert!(!is_shell_message_source_allowed(
-            "https://user@open.spotify.com/"
-        ));
-        assert!(!is_shell_message_source_allowed(
-            "https://open.spotify.com:8443/"
-        ));
-        assert!(!is_shell_message_source_allowed(""));
-        assert!(!is_shell_message_source_allowed("garbage"));
+    fn popup_about_blank_and_others_blocked() {
+        // Miniplayer / Document PiP popup: must never navigate main view.
+        assert!(!is_popup_inplace_allowed("about:blank"));
+        assert!(!is_popup_inplace_allowed("chrome-extension://x"));
+        assert!(!is_popup_inplace_allowed("https://evil.com/"));
+        assert!(!is_popup_inplace_allowed("http://accounts.google.com/"));
+        assert!(!is_popup_inplace_allowed(""));
+        assert!(!is_popup_inplace_allowed("garbage"));
     }
 
     #[test]

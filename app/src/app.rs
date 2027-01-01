@@ -26,7 +26,7 @@ use crate::logging;
 use crate::memory::{self, MemoryAction, TrimPolicy};
 use crate::platform::{self, SingleInstance};
 use crate::tray::{TrayCallbacks, TrayIcon};
-use crate::webview::{self, ShellCallbacks, WebViewConfig, WebViewHost};
+use crate::webview::{self, WebViewConfig, WebViewHost};
 use crate::window::{
     MainWindow, WindowEvents, APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
 };
@@ -64,9 +64,15 @@ struct Core {
     quit_latched: Cell<bool>,
     /// Shared handle to the `MainWindow` (STA-thread only), installed in
     /// `run()` right after creation so navigation/shell callbacks can
-    /// toggle caption mode and issue window commands. `Rc<RefCell<…>>`
+    /// issue window commands (fullscreen maximize/restore). `Rc<RefCell<…>>`
     /// because callbacks capture `Rc<Core>` clones.
     window_cell: Rc<RefCell<Option<MainWindow>>>,
+    /// True when page fullscreen maximized the window (so leaving
+    /// fullscreen restores it; a window the user maximized themselves
+    /// stays maximized).
+    fullscreen_maximized: Cell<bool>,
+    /// Quit watchdog armed (single-shot).
+    quit_watchdog_armed: Cell<bool>,
 }
 
 impl Core {
@@ -80,6 +86,8 @@ impl Core {
             hidden: Cell::new(false),
             quit_latched: Cell::new(false),
             window_cell: Rc::new(RefCell::new(None)),
+            fullscreen_maximized: Cell::new(false),
+            quit_watchdog_armed: Cell::new(false),
         }
     }
 
@@ -168,6 +176,13 @@ impl Core {
         if !hwnd.0.is_null() {
             config::save_window_state(hwnd, &self.data_dir);
         }
+        // Remove the tray icon now if we can (the quit click usually
+        // arrives while the tray borrow is held by the message handler,
+        // so this is best-effort; process exit cleans up regardless).
+        if let Ok(mut tray) = self.tray.try_borrow_mut() {
+            drop(tray.take());
+        }
+        self.arm_quit_watchdog();
         match self.window_cell.try_borrow_mut() {
             Ok(mut guard) => match guard.as_mut() {
                 Some(window) => window.request_quit(),
@@ -260,31 +275,40 @@ impl Core {
         self.rearm_timer();
     }
 
-    /// Task 2 host toggle: custom caption only on the player origin.
-    /// Every other host (login/OAuth/error) keeps the native caption —
-    /// the hard fallback. Called from NavigationCompleted (STA thread).
-    fn on_navigation_url(&self, url: &str) {
-        let want_custom = url.starts_with("https://open.spotify.com");
-        if let Some(win) = self.window_cell.borrow_mut().as_mut() {
-            win.set_custom_caption(want_custom);
+    /// Guarantee process exit after Quit. Clean teardown (message loop
+    /// exit, tray removal, COM release) normally finishes in well under
+    /// a second, but Rifky's testing showed intermittent quits where the
+    /// process lingered and a relaunch resurrected the half-dead window
+    /// via single-instance. Placement is already saved and the tray
+    /// icon removal attempted before this is armed, so a forced exit
+    /// loses nothing. 2s is far beyond clean teardown, short enough
+    /// that a hung quit still feels instant.
+    fn arm_quit_watchdog(&self) {
+        if self.quit_watchdog_armed.replace(true) {
+            return;
         }
+        logging::log("quit_watchdog_armed timeout_ms=2000");
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(2000));
+            // Still alive: teardown hung somewhere (loop, controller or
+            // COM release). Exit unconditionally.
+            std::process::exit(0);
+        });
     }
 
-    /// Custom caption button commands (Task 2). `close` reuses the locked
-    /// hide-to-tray path exactly (never quits directly).
-    fn shell_close(&self) {
-        self.hide_to_tray();
-    }
-
-    fn shell_minimize(&self) {
-        if let Some(win) = self.window_cell.borrow().as_ref() {
-            win.minimize();
-        }
-    }
-
-    fn shell_maximize(&self) {
-        if let Some(win) = self.window_cell.borrow().as_ref() {
-            win.toggle_maximize();
+    /// Page fullscreen (Spotify fullscreen button): maximize the host
+    /// window around the fullscreen element; restore on exit only if
+    /// we were the ones who maximized it.
+    fn on_fullscreen_changed(&self, fullscreen: bool) {
+        let guard = self.window_cell.borrow();
+        let Some(win) = guard.as_ref() else {
+            return;
+        };
+        if fullscreen && !win.is_maximized() {
+            win.maximize();
+            self.fullscreen_maximized.set(true);
+        } else if !fullscreen && self.fullscreen_maximized.replace(false) {
+            win.restore_window();
         }
     }
 
@@ -297,6 +321,13 @@ impl Core {
         if !hwnd.0.is_null() {
             config::save_window_state(hwnd, &self.data_dir);
         }
+        // Remove the tray icon now if we can (the quit click usually
+        // arrives while the tray borrow is held by the message handler,
+        // so this is best-effort; process exit cleans up regardless).
+        if let Ok(mut tray) = self.tray.try_borrow_mut() {
+            drop(tray.take());
+        }
+        self.arm_quit_watchdog();
     }
 
     /// Route a tray callback message to the installed tray icon.
@@ -475,10 +506,7 @@ pub fn run() -> i32 {
 
     let audio_core = core.clone();
     let loaded_core = core.clone();
-    let nav_core = core.clone();
-    let shell_close_core = core.clone();
-    let shell_min_core = core.clone();
-    let shell_max_core = core.clone();
+    let fullscreen_core = core.clone();
     let host_config = WebViewConfig {
         user_data_folder: data_dir.join("WebView2"),
         browser_arguments,
@@ -491,13 +519,8 @@ pub fn run() -> i32 {
         on_page_loaded: Rc::new(move || {
             loaded_core.on_page_loaded();
         }),
-        shell: Some(ShellCallbacks {
-            minimize: Rc::new(move || shell_min_core.shell_minimize()),
-            maximize: Rc::new(move || shell_max_core.shell_maximize()),
-            close: Rc::new(move || shell_close_core.shell_close()),
-        }),
-        on_navigation_url: Rc::new(move |url: &str| {
-            nav_core.on_navigation_url(url);
+        on_fullscreen_changed: Rc::new(move |fullscreen: bool| {
+            fullscreen_core.on_fullscreen_changed(fullscreen);
         }),
     };
 

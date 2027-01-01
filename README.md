@@ -109,6 +109,7 @@ For comparison, upstream measured Spotify Desktop at **773.4 MB** and Spotify in
 - WebView2 does not expose uBlock Origin Lite's popup, dashboard, or per-site settings interface.
 - The bundled extension does not update independently. Updates arrive with new Rustify Hardened releases.
 - Content filtering changes network request behaviour. Spotify account and service policies still apply.
+- Spotify's Miniplayer (Picture-in-Picture) is not supported in this single-window host; its button is hidden. The fullscreen button works and maximizes the window.
 
 ## FAQ
 
