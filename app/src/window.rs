@@ -45,6 +45,19 @@ pub type BoundsChangedHandler = Box<dyn FnMut(i32, i32)>;
 pub type HWndHandler = Box<dyn FnMut(HWND)>;
 pub type TimerHandler = Box<dyn FnMut(HWND, usize)>;
 pub type TrayMessageHandler = Box<dyn FnMut(HWND, u32, WPARAM, LPARAM) -> bool>;
+/// `WM_APPCOMMAND` handler: receives the app-command id (see
+/// `APPCOMMAND_BROWSER_*` below), returns `true` when consumed.
+pub type AppCommandHandler = Box<dyn FnMut(u16) -> bool>;
+
+/// `WM_APPCOMMAND` and the browser back/forward command ids (mouse
+/// back/forward buttons). Literals keep the `windows` feature set
+/// unchanged for three constants.
+pub const WM_APPCOMMAND: u32 = 0x0319;
+pub const APPCOMMAND_BROWSER_BACKWARD: u16 = 1;
+pub const APPCOMMAND_BROWSER_FORWARD: u16 = 2;
+/// Device bits in the high word of `WM_APPCOMMAND`'s lParam; masked off
+/// before comparing the command id.
+const FAPPCOMMAND_MASK: u16 = 0xF000;
 
 #[derive(Default)]
 pub struct WindowEvents {
@@ -66,6 +79,9 @@ pub struct WindowEvents {
     /// Handled here because only `WndProc` can mutate the authoritative
     /// latch state.
     pub quit_requested: Option<HWndHandler>,
+    /// Invoked for `WM_APPCOMMAND` browser back/forward (mouse
+    /// back/forward buttons). Return `true` = consumed.
+    pub app_command: Option<AppCommandHandler>,
 }
 
 struct WindowState {
@@ -567,6 +583,25 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             // SAFETY: standard default handling for an unclaimed tray message.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_APPCOMMAND => {
+            // Mouse back/forward buttons surface here (DefWindowProcW
+            // translates unhandled X-button presses into WM_APPCOMMAND
+            // for the top-level window). The command id is the high word
+            // of lParam minus the device bits.
+            let command = (((lparam.0 >> 16) & 0xFFFF) as u16) & !FAPPCOMMAND_MASK;
+            if command == APPCOMMAND_BROWSER_BACKWARD
+                || command == APPCOMMAND_BROWSER_FORWARD
+            {
+                if let Some(handler) = state.events.app_command.as_mut() {
+                    if handler(command) {
+                        return LRESULT(1);
+                    }
+                }
+            }
+            // SAFETY: standard default handling for an unclaimed
+            // app-command (media keys etc. keep their OS behavior).
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         // Allow session end; any cleanup belongs in WM_ENDSESSION.

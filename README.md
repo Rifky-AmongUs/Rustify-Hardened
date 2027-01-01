@@ -38,7 +38,7 @@ It is a fork of [Rustify](https://github.com/new-Sinote/Rustify) by new-Sinote, 
 - 🔒 **Locked extension.** Only the bundled, hash-verified uBlock Origin Lite can load. No overrides.
 - 🧭 **Restricted navigation.** Allowlisted Spotify + sign-in hosts only. Downloads and permission requests denied; external links only to spotify.com.
 - 👁️ **No telemetry.** No analytics, no update checks, no network client. Session stays in a local profile.
-- 📌 **System tray + media keys.** Close hides and keeps playing. Keyboard media keys work.
+- 📌 **System tray + media keys.** Close hides and keeps playing. Keyboard media keys work. **Alt+Left / Alt+Right** and mouse back/forward buttons navigate back and forward.
 - 📦 **Installer or portable.** Per-user, no admin rights.
 - ✅ **Verifiable releases.** CI-built, with `SHA256SUMS.txt` and a provenance attestation.
 - 🦀 **Rust + WebView2.** A handful of small Rust files, easy to audit. MIT, free and open source.
@@ -68,7 +68,7 @@ Two ways in, both from the [latest release](https://github.com/Rifky-AmongUs/Rus
 
 Rustify Hardened is **young**: it works, and it still has edges. [Say so](https://github.com/Rifky-AmongUs/Rustify-Hardened/issues) when you find one.
 
-Sign in with your Spotify **email** (one-time code, or **Log in with password** if your account has one set), or with **Google, Apple, or Facebook**: third-party sign-in works since the upstream v0.4.0 rewrite this fork is based on.
+Sign in with your Spotify **email** (one-time code, or **Log in with password** if your account has one set), or with **Google, Apple, or Facebook**: third-party sign-in works since the upstream v0.4.0 rewrite this fork is based on. Changed your mind on a sign-in page? **Alt+Left** (or your mouse back button) takes you back.
 
 **Platforms**
 

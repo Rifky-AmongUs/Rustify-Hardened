@@ -27,7 +27,9 @@ use crate::memory::{self, MemoryAction, TrimPolicy};
 use crate::platform::{self, SingleInstance};
 use crate::tray::{TrayCallbacks, TrayIcon};
 use crate::webview::{self, ShellCallbacks, WebViewConfig, WebViewHost};
-use crate::window::{MainWindow, WindowEvents};
+use crate::window::{
+    MainWindow, WindowEvents, APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
+};
 
 fn deadline_ms(deadline: Instant) -> u32 {
     deadline
@@ -379,6 +381,7 @@ pub fn run() -> i32 {
         let restore_core = core.clone();
         let session_core = core.clone();
         let tray_core = core.clone();
+        let app_command_core = core.clone();
         let _ = c; // (single owner below; kept clones are explicit)
         WindowEvents {
             bounds_changed: Some(Box::new(move |width: i32, height: i32| {
@@ -417,6 +420,20 @@ pub fn run() -> i32 {
                     tray_core.on_tray_message(msg, wparam, lparam)
                 },
             )),
+            app_command: Some(Box::new(move |command: u16| {
+                // Mouse back/forward buttons: same history navigation
+                // as Alt+Left/Right in the webview accelerator handler.
+                // Consumed only when navigation was actually issued.
+                match command {
+                    APPCOMMAND_BROWSER_BACKWARD => app_command_core
+                        .with_webview(|host| host.go_back())
+                        .unwrap_or(false),
+                    APPCOMMAND_BROWSER_FORWARD => app_command_core
+                        .with_webview(|host| host.go_forward())
+                        .unwrap_or(false),
+                    _ => false,
+                }
+            })),
             quit_requested: {
                 let qc = core.clone();
                 Some(Box::new(move |_hwnd: HWND| {

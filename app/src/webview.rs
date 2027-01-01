@@ -17,7 +17,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use webview2_com::{
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    AcceleratorKeyPressedEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
@@ -34,7 +35,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
+    ICoreWebView2AcceleratorKeyPressedEventArgs, ICoreWebView2Controller,
     ICoreWebView2Controller2, ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
     ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationStartingEventArgs,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
@@ -43,6 +45,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2_19, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_COLOR,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
     COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
 };
 
@@ -248,6 +252,8 @@ struct HostInner {
     on_navigation_url: Rc<dyn Fn(&str)>,
     web_message_handler: Option<windows::core::IUnknown>,
     web_message_token: i64,
+    accelerator_handler: Option<windows::core::IUnknown>,
+    accelerator_token: i64,
     /// Environment-recreate attempts remaining for `BrowserProcessExited`
     /// recovery (arm in `new`, decrement per recreate, reset on success).
     /// Bounded so a persistently crashing browser process cannot spin the
@@ -345,6 +351,8 @@ impl WebViewHost {
             on_navigation_url: config.on_navigation_url.clone(),
             web_message_handler: None,
             web_message_token: 0,
+            accelerator_handler: None,
+            accelerator_token: 0,
             env_folder: config.user_data_folder.clone(),
             // Placeholder, overwritten immediately below (before any
             // recreate can be scheduled) with the real startup options.
@@ -466,6 +474,21 @@ impl WebViewHost {
 
     pub fn wake(&self) {
         self.set_memory_level(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, "normal");
+    }
+
+    /// History back (Alt+Left / mouse back button). Returns `true` only
+    /// when a back navigation was actually issued, so callers can leave
+    /// the input unhandled at the start of history.
+    pub fn go_back(&self) -> bool {
+        let webview = self.inner.borrow().webview.clone();
+        webview.is_some_and(|wv| navigate_history(&wv, HistoryDirection::Back))
+    }
+
+    /// History forward (Alt+Right / mouse forward button). Same
+    /// handled-only-when-issued contract as `go_back`.
+    pub fn go_forward(&self) -> bool {
+        let webview = self.inner.borrow().webview.clone();
+        webview.is_some_and(|wv| navigate_history(&wv, HistoryDirection::Forward))
     }
 
     fn set_memory_level(&self, level: COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, label: &str) {
@@ -737,7 +760,7 @@ fn apply_desktop_settings(settings: &ICoreWebView2Settings, devtools_enabled: bo
 /// settings, registers every event handler before navigating.
 fn on_webview_ready(
     inner: Rc<RefCell<HostInner>>,
-    _controller: ICoreWebView2Controller,
+    controller: ICoreWebView2Controller,
     webview: ICoreWebView2,
 ) {
     let (devtools_enabled, start_url, on_page_loaded, on_audio_changed) = {
@@ -1142,6 +1165,8 @@ fn on_webview_ready(
                 guard.audio_token = 0;
                 guard.web_message_handler = None;
                 guard.web_message_token = 0;
+                guard.accelerator_handler = None;
+                guard.accelerator_token = 0;
                 (old, folder, options)
             };
             if let Some(old) = old_controller {
@@ -1235,6 +1260,75 @@ fn on_webview_ready(
         Err(e) => logging::log(format!("audio_handler_cast_error={e}")),
     }
 
+    // --- AcceleratorKeyPressed (Alt+Left / Alt+Right history) ----------
+    // Browser accelerator keys stay disabled in settings; Microsoft
+    // documents that this event still fires for every accelerator key,
+    // which is exactly the seam for host-handled history navigation.
+    // This is how a user leaves e.g. the Google sign-in page: native
+    // input handling only, nothing is injected into sign-in pages.
+    {
+        let accel_inner = inner.clone();
+        let accelerator = AcceleratorKeyPressedEventHandler::create(Box::new(
+            move |_sender: Option<ICoreWebView2Controller>,
+                  args: Option<ICoreWebView2AcceleratorKeyPressedEventArgs>| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND(0);
+                let mut virtual_key: u32 = 0;
+                let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                // SAFETY: `args` is live for this synchronous callback and
+                // each `&mut` is a valid exclusive out slot.
+                let read = unsafe {
+                    args.KeyEventKind(&mut kind)
+                        .and_then(|()| args.VirtualKey(&mut virtual_key))
+                        .and_then(|()| args.PhysicalKeyStatus(&mut status))
+                };
+                if read.is_err() {
+                    return Ok(());
+                }
+                let key_down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+                // Alt+Left arrives as SYSTEM_KEY_DOWN with the menu (Alt)
+                // key down; plain Left/Right must stay text-caret keys.
+                let alt_down = status.IsMenuKeyDown.as_bool()
+                    || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+                let Some(direction) = history_direction(key_down, alt_down, virtual_key)
+                else {
+                    return Ok(());
+                };
+                // Borrow discipline: clone the webview out, drop the
+                // borrow, then call into COM.
+                let webview = accel_inner.borrow().webview.clone();
+                let Some(webview) = webview else {
+                    return Ok(());
+                };
+                if navigate_history(&webview, direction) {
+                    // SAFETY: `args` is live for this callback; marking
+                    // handled stops the key reaching web content. Only
+                    // set when navigation was actually issued.
+                    let _ = unsafe { args.SetHandled(true) };
+                }
+                Ok(())
+            },
+        ));
+        let mut accelerator_token: i64 = 0;
+        // SAFETY: `controller` is the live controller for this webview on
+        // the STA thread; `accelerator` is a valid handler object and
+        // `&mut accelerator_token` a valid slot.
+        match unsafe {
+            controller.add_AcceleratorKeyPressed(&accelerator, &mut accelerator_token)
+        } {
+            Ok(()) => {
+                let mut guard = inner.borrow_mut();
+                guard.accelerator_handler =
+                    accelerator.cast::<windows::core::IUnknown>().ok();
+                guard.accelerator_token = accelerator_token;
+            }
+            Err(e) => logging::log(format!("accelerator_handler_error={e}")),
+        }
+    }
+
     // --- uBlock: log-and-continue on any failure -----------------------
     if let Err(e) = crate::extensions::install_pinned_ublock(&webview) {
         logging::log(format!("ublock_install_error={e}"));
@@ -1293,6 +1387,70 @@ fn on_webview_ready(
         logging::log(format!("navigate_error={e}"));
     }
     logging::log("main_webview_ready");
+}
+
+
+/// Virtual-key codes for the arrow keys (VK_LEFT / VK_RIGHT). Literals
+/// keep the `windows` feature set unchanged for two constants.
+const VK_LEFT: u32 = 0x25;
+const VK_RIGHT: u32 = 0x27;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HistoryDirection {
+    Back,
+    Forward,
+}
+
+/// Pure decision for the accelerator handler: only Alt+Left / Alt+Right
+/// on key-down navigate history. Plain arrows, key-up, and every other
+/// accelerator stay untouched (browser accelerators remain disabled).
+fn history_direction(key_down: bool, alt_down: bool, virtual_key: u32) -> Option<HistoryDirection> {
+    if !key_down || !alt_down {
+        return None;
+    }
+    match virtual_key {
+        VK_LEFT => Some(HistoryDirection::Back),
+        VK_RIGHT => Some(HistoryDirection::Forward),
+        _ => None,
+    }
+}
+
+/// Issue a history navigation if that direction exists. Returns `true`
+/// only when `GoBack`/`GoForward` was actually called successfully.
+fn navigate_history(webview: &ICoreWebView2, direction: HistoryDirection) -> bool {
+    let mut available = BOOL(0);
+    // SAFETY: `webview` is this host's live core webview on the STA
+    // thread and `&mut available` is a valid out slot.
+    let can = unsafe {
+        match direction {
+            HistoryDirection::Back => webview.CanGoBack(&mut available),
+            HistoryDirection::Forward => webview.CanGoForward(&mut available),
+        }
+    };
+    if can.is_err() || !available.as_bool() {
+        return false;
+    }
+    // SAFETY: same live webview; the matching Can* query just reported
+    // this direction available.
+    let issued = unsafe {
+        match direction {
+            HistoryDirection::Back => webview.GoBack(),
+            HistoryDirection::Forward => webview.GoForward(),
+        }
+    };
+    match issued {
+        Ok(()) => {
+            logging::log(match direction {
+                HistoryDirection::Back => "nav_back",
+                HistoryDirection::Forward => "nav_forward",
+            });
+            true
+        }
+        Err(e) => {
+            logging::log(format!("nav_history_error={e}"));
+            false
+        }
+    }
 }
 
 /// External-link policy (hardening): only `https://spotify.com` and its
@@ -1387,7 +1545,10 @@ pub fn is_navigation_allowed(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_external_link_allowed, is_navigation_allowed, is_shell_message_source_allowed};
+    use super::{
+        history_direction, is_external_link_allowed, is_navigation_allowed,
+        is_shell_message_source_allowed, HistoryDirection, VK_LEFT, VK_RIGHT,
+    };
 
     #[test]
     fn spotify_https_allowed() {
@@ -1493,6 +1654,30 @@ mod tests {
         ));
         assert!(!is_shell_message_source_allowed(""));
         assert!(!is_shell_message_source_allowed("garbage"));
+    }
+
+    #[test]
+    fn alt_arrows_navigate_history() {
+        assert_eq!(
+            history_direction(true, true, VK_LEFT),
+            Some(HistoryDirection::Back)
+        );
+        assert_eq!(
+            history_direction(true, true, VK_RIGHT),
+            Some(HistoryDirection::Forward)
+        );
+    }
+
+    #[test]
+    fn plain_arrows_and_keyup_untouched() {
+        // Plain Left/Right are caret keys; key-up must not navigate.
+        assert_eq!(history_direction(true, false, VK_LEFT), None);
+        assert_eq!(history_direction(true, false, VK_RIGHT), None);
+        assert_eq!(history_direction(false, true, VK_LEFT), None);
+        assert_eq!(history_direction(false, true, VK_RIGHT), None);
+        // Other Alt combos stay disabled with the rest of the browser
+        // accelerator keys.
+        assert_eq!(history_direction(true, true, 0x44), None); // Alt+D
     }
 
     #[test]
