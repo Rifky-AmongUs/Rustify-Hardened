@@ -50,14 +50,16 @@ pub fn quit_message_id() -> u32 {
     })
 }
 
-/// Ask the running primary instance (found by window title) to restore
+/// Ask the running primary instance (found by window class) to restore
 /// itself by posting [`restore_message_id`] to it. Best-effort: returns
 /// `false` when no primary window was found or the post failed, in which
 /// case the caller should fall back to [`restore_and_focus`].
 pub fn request_existing_instance_restore() -> bool {
-    // SAFETY: `w!("Rustify Hardened")` is a static null-terminated title; null class
-    // matches any class, as in `acquire_single_instance`.
-    let existing = (unsafe { FindWindowW(PCWSTR::null(), w!("Rustify Hardened")) }).unwrap_or_default();
+    // SAFETY: `w!("RustifyMainWindow")` is a static null-terminated class
+    // name; null title matches any title. Class, not title: the title
+    // carries the version, and a newer build must still find an older
+    // running instance (and vice versa).
+    let existing = (unsafe { FindWindowW(w!("RustifyMainWindow"), PCWSTR::null()) }).unwrap_or_default();
     if existing.0.is_null() {
         return false;
     }
@@ -202,8 +204,9 @@ pub fn acquire_single_instance() -> Result<SingleInstance, windows::core::Error>
         // Close the duplicate handle instead of leaking it for the life of
         // this process: wrapping and dropping it closes it exactly once.
         drop(MutexHandle(handle));
-        // SAFETY: Null class matches any class; w!(...) is a valid NUL-terminated title for the call.
-        let existing = unsafe { FindWindowW(PCWSTR::null(), w!("Rustify Hardened")) }.unwrap_or_default();
+        // SAFETY: w!(...) is a valid NUL-terminated class name; null title
+        // matches any title (the title carries the version, see above).
+        let existing = unsafe { FindWindowW(w!("RustifyMainWindow"), PCWSTR::null()) }.unwrap_or_default();
         // NOTE: kept for parity; the caller prefers
         // `request_existing_instance_restore` (posted message) and only
         // falls back to `restore_and_focus(existing)` when posting fails.

@@ -38,8 +38,10 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CYCAPTION};
 // with these constants.
 #[allow(dead_code)] // Phase 4 FindWindow/restore uses these.
 pub const WINDOW_CLASS_NAME: &str = "RustifyMainWindow";
-#[allow(dead_code)] // Phase 4 FindWindow/restore uses these.
-pub const WINDOW_TITLE: &str = "Rustify Hardened";
+/// Window title and tray tooltip: name + version, so users can tell
+/// which build is running. The version comes from Cargo.toml, the same
+/// source the release workflows package, so it cannot drift.
+pub const WINDOW_TITLE: &str = concat!("Rustify Hardened ", env!("CARGO_PKG_VERSION"));
 
 pub type BoundsChangedHandler = Box<dyn FnMut(i32, i32)>;
 pub type HWndHandler = Box<dyn FnMut(HWND)>;

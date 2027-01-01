@@ -84,7 +84,7 @@ impl TrayIcon {
         };
 
         let mut sz_tip = [0u16; 128];
-        for (dst, src) in sz_tip.iter_mut().zip("Rustify Hardened".encode_utf16()) {
+        for (dst, src) in sz_tip.iter_mut().zip(crate::window::WINDOW_TITLE.encode_utf16()) {
             *dst = src;
         }
 
